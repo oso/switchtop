@@ -1,0 +1,189 @@
+# switchtop
+
+A `top`-like per-port bandwidth monitor for SNMP-enabled switches.
+
+![switchtop traffic view](docs/screenshot.png)
+
+`switchtop` polls one or more switches over SNMP and shows, for every port,
+its link state, speed and live RX/TX rates. It also has views for packet
+counters (unicast, multicast, broadcast, errors, discards) and PoE
+(status, class, power, voltage, current). Each port is labelled with its
+alias and with what is connected to it: the LLDP neighbor, or the host
+name / IP / MAC address learned from the forwarding and ARP tables.
+
+When no switch is given on the command line, switches are discovered
+automatically: Cisco switches announced over mDNS, and Ubiquiti devices
+answering the UniFi discovery protocol (UDP port 10001) that have SNMP
+enabled.
+
+Ubiquiti gateways run a Linux SNMP agent that reports every interface
+(bridges, VLANs, Wi-Fi radios, ...) as an Ethernet port. When such a
+device lists its front ports in its discovery reply, as the UniFi Dream
+Router does, only those ports are shown, along with its active Wi-Fi
+interfaces (`raN` and `raiN`, one per SSID and radio), described by band:
+the agent does not report their SSID. UniFi access points list their
+Ethernet ports and Wi-Fi SSIDs (`wifi*` interfaces, one per SSID and
+radio) in their private MIB: only those are shown, described by SSID and
+band. Use `-a` to see all interfaces.
+
+The traffic and packet views rely on standard MIBs and should work with
+any SNMP-enabled switch. CPU usage and per-port PoE power, voltage and
+current use Cisco small business MIBs.
+
+## Tested devices
+
+| Device                          | Firmware             | Notes |
+|---------------------------------|----------------------|-------|
+| Cisco CBS350-8FP-E-2G           | 3.2.1.1              | Everything works: traffic, packets, PoE, CPU, LLDP neighbors, hosts, mDNS discovery. |
+| TP-Link TL-SG3424 (JetStream)   | 1.0.3 Build 20150714 | Traffic, packets, aliases and hosts. No CPU usage or LLDP neighbors over SNMP, no PoE on this model. Not discovered automatically: give its address. |
+| Ubiquiti UniFi Dream Router     | 6.0.17               | Traffic and packets on the front ports (`eth0`-`eth4`) and on each SSID (by band only), discovered automatically. No LLDP neighbors, hosts, PoE or CPU usage over SNMP. The uptime shown is the SNMP agent's. |
+| Ubiquiti U6-Mesh                | 8.8.14               | Traffic and packets on `eth0` and on each SSID, discovered automatically. No LLDP neighbors, hosts or CPU usage over SNMP. Counters are only updated every 3 seconds, so rates change at that pace. |
+
+## Requirements
+
+- Python 3.10 or later (standard library only)
+- net-snmp command line tools (`snmpget`, `snmpwalk`, `snmpbulkwalk`)
+- `ping` (used to explain SNMP timeouts)
+- `avahi-browse`, optional, for mDNS discovery of Cisco switches
+
+| Distribution    | Packages                                      |
+|-----------------|-----------------------------------------------|
+| Arch Linux      | `python net-snmp iputils avahi`               |
+| Debian / Ubuntu | `python3 snmp iputils-ping avahi-utils`       |
+
+SNMP (v1, v2c or v3) must be enabled on the switch, with a read community
+or user.
+
+## Installation
+
+Install directly:
+
+    sudo make install                 # installs to /usr/bin/switchtop
+    make install PREFIX=$HOME/.local  # per-user install
+
+Or build a package:
+
+    make arch      # dist/switchtop-<version>-1-any.pkg.tar.zst
+    make deb       # dist/switchtop_<version>-1_all.deb
+    make packages  # both
+
+Then install it with `sudo pacman -U dist/*.pkg.tar.zst` or
+`sudo apt install ./dist/*.deb`.
+
+The package version, release and maintainer can be overridden, e.g.
+`make packages VERSION=1.0.0 RELEASE=2`.
+
+## Usage
+
+    switchtop [options] [host ...]
+
+Examples:
+
+    switchtop                            # discover switches automatically
+    switchtop 192.168.1.2 sw-core        # monitor these two switches
+    switchtop -D 192.168.1.2             # given switch plus discovered ones
+    switchtop -c private -V poe sw-core  # other community, start in PoE view
+    switchtop -b -n 3 sw-core            # print three samples to stdout
+    switchtop -F sw-core                 # list what switchtop can show for it
+    switchtop lan0                       # switches of a group of the config
+
+Options:
+
+| Option                 | Description                                            |
+|------------------------|--------------------------------------------------------|
+| `-C`, `--config`       | configuration file (default: `~/.config/switchtop/switchtop.conf`) |
+| `-D`, `--discover`     | also monitor discovered Cisco and Ubiquiti switches (default when no host is given) |
+| `-v`, `--snmp-version` | SNMP version, `1`, `2c` or `3` (default: `2c`)         |
+| `-c`, `--community`    | SNMP community, for SNMPv1 and v2c (default: `public`) |
+| `-u`, `--user`         | SNMPv3 user                                            |
+| `--auth-protocol`      | SNMPv3 authentication protocol: `MD5`, `SHA`, `SHA-224`, `SHA-256`, `SHA-384` or `SHA-512` (default: `SHA`) |
+| `--priv-protocol`      | SNMPv3 privacy protocol: `DES`, `AES`, `AES-192` or `AES-256` (default: `AES`) |
+| `-i`, `--interval`     | refresh interval in seconds (default: 2)               |
+| `-t`, `--timeout`      | SNMP timeout in seconds (default: 2)                   |
+| `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
+| `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
+| `-V`, `--view`         | initial view: `traffic`, `packets` or `poe`            |
+| `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
+| `-b`, `--batch`        | print to stdout instead of an interactive screen       |
+| `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
+| `-F`, `--features`     | list the features available on the given switches and exit |
+
+The boolean options `--discover`, `--all`, `--bytes` and `--dns` also
+have a `--no-` form, to override the configuration file.
+
+### Configuration file
+
+Default option values can be set in `~/.config/switchtop/switchtop.conf`
+(`$XDG_CONFIG_HOME/switchtop/switchtop.conf`), or in the file given with `-C`.
+The keys are the long option names, in a `[defaults]` section; options
+given on the command line take precedence:
+
+    [defaults]
+    # monitored when no host is given on the command line
+    hosts = 192.168.1.2 sw-core
+    # also monitor discovered switches
+    discover = yes
+    community = private
+    snmp-version = 2c
+    interval = 5
+    timeout = 3
+    all = no
+    bytes = yes
+    view = traffic
+    dns = no
+    count = 1
+
+Booleans accept `yes`/`no`, `true`/`false`, `on`/`off` and `1`/`0`.
+
+The SNMP settings of a switch (`snmp-version`, `community`, `user`,
+`auth-protocol`, `auth-password`, `priv-protocol`, `priv-password`) can
+be set in a section named after it: its host name, its IP address, or
+the name it is discovered with. The settings given on the command line,
+or in `[defaults]`, are used for the other switches:
+
+    [sw-core]
+    community = s3cret
+
+    [192.168.1.20]
+    community = other
+
+A section with a `hosts` key defines a group of switches. Giving its name
+as host monitors all of them, e.g. `switchtop lan0`; groups can be mixed
+with other hosts and groups, also in `[defaults]`. A group hides a
+switch with the same host name: give that switch by its IP address or by
+its fully qualified domain name instead. The SNMP settings of a group are
+used for its switches that do not set them in their own section:
+
+    [lan0]
+    hosts = sw-floor1 sw-floor2 192.168.0.10
+    snmp-version = 3
+    user = monitor
+    auth-protocol = SHA-256
+    auth-password = my auth password
+    priv-password = my priv password
+
+    [lan1]
+    hosts = sw-lab 192.168.1.10
+    community = lan1-secret
+
+SNMPv3 passwords can only be set in the configuration file, which must
+then not be accessible by other users (`chmod 600`). They are given to the
+net-snmp tools in a temporary configuration file, only readable by the
+user and removed on exit, so that they never show in the process list.
+
+### Interactive keys
+
+| Key                   | Action                                        |
+|-----------------------|-----------------------------------------------|
+| `v`                   | cycle views: traffic, packets, PoE            |
+| `s`                   | cycle sort order: port, RX, TX, total         |
+| `d`                   | hide/show ports that are down                 |
+| `b`                   | toggle bits/s and bytes/s                     |
+| `+` / `-`             | increase/decrease the refresh interval        |
+| Up / Down             | scroll one line                               |
+| Page Up / Page Down   | scroll one page                               |
+| `q`                   | quit                                          |
+
+## License
+
+GPL-2.0-or-later. See [COPYING](COPYING).

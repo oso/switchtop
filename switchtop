@@ -1,0 +1,1834 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Olivier Sobrie <olivier@sobrie.be>
+"""top-like per-port bandwidth monitor for SNMP-enabled switches."""
+
+import argparse
+import configparser
+import curses
+import ipaddress
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field, replace
+
+IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
+IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
+IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
+IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
+IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
+IF_HIGH_SPEED = "1.3.6.1.2.1.31.1.1.1.15"
+SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+SYS_NAME = "1.3.6.1.2.1.1.5.0"
+SYS_UP_TIME = "1.3.6.1.2.1.1.3.0"
+SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
+CISCO_ENTERPRISE_PREFIX = "1.3.6.1.4.1.9."
+UBNT_ENTERPRISE = "1.3.6.1.4.1.41112"
+CISCO_SB_WEB_LOGIN_PATH = "path=/config/authentication_page.htm"
+CISCOSB_CPU_UTIL_LAST_MINUTE = "1.3.6.1.4.1.9.6.1.101.1.8.0"
+PETH_MAIN_PSE_POWER = "1.3.6.1.2.1.105.1.3.1.1.2.1"
+PETH_MAIN_PSE_CONSUMPTION = "1.3.6.1.2.1.105.1.3.1.1.4.1"
+PETH_PSE_PORT_DETECTION_STATUS = "1.3.6.1.2.1.105.1.1.1.6"
+PETH_PSE_PORT_POWER_CLASS = "1.3.6.1.2.1.105.1.1.1.10"
+CISCOSB_POE_PORT_VOLTAGE_MV = "1.3.6.1.4.1.9.6.1.101.108.1.1.3"
+CISCOSB_POE_PORT_CURRENT_MA = "1.3.6.1.4.1.9.6.1.101.108.1.1.4"
+CISCOSB_POE_PORT_POWER_MW = "1.3.6.1.4.1.9.6.1.101.108.1.1.5"
+LLDP_LOC_PORT_ID_SUBTYPE = "1.0.8802.1.1.2.1.3.7.1.2"
+LLDP_LOC_PORT_ID = "1.0.8802.1.1.2.1.3.7.1.3"
+LLDP_LOC_PORT_DESC = "1.0.8802.1.1.2.1.3.7.1.4"
+LLDP_REM_CHASSIS_ID = "1.0.8802.1.1.2.1.4.1.1.5"
+LLDP_REM_PORT_DESC = "1.0.8802.1.1.2.1.4.1.1.8"
+LLDP_REM_SYS_NAME = "1.0.8802.1.1.2.1.4.1.1.9"
+UNIFI_IF_NAME = "1.3.6.1.4.1.41112.1.6.2.1.1.5"
+UNIFI_VAP_ESSID = "1.3.6.1.4.1.41112.1.6.1.2.1.6"
+UNIFI_VAP_NAME = "1.3.6.1.4.1.41112.1.6.1.2.1.7"
+UNIFI_VAP_RADIO = "1.3.6.1.4.1.41112.1.6.1.2.1.9"
+DOT1D_BASE_PORT_IFINDEX = "1.3.6.1.2.1.17.1.4.1.2"
+DOT1Q_TP_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"
+IP_NET_TO_MEDIA_PHYS_ADDRESS = "1.3.6.1.2.1.4.22.1.2"
+
+IF_TYPE_ETHERNET = 6
+IF_TYPE_LAG = 161
+OPER_STATUS_UP = 1
+LLDP_PORT_ID_INTERFACE_ALIAS = 1
+LLDP_PORT_ID_LOCAL = 7
+STATIC_REFRESH_SECONDS = 30
+COUNTER_FREEZE_SECONDS = 10
+SYSTEM_REFRESH_SECONDS = 10
+TIMETICKS_PER_SECOND = 100
+DISCOVERY_QUIET_SECONDS = 1
+DISCOVERY_TIMEOUT_SECONDS = 5
+DISCOVERY_SNMP_TIMEOUT = 1
+UBNT_DISCOVERY_PORT = 10001
+UBNT_DISCOVERY_ADDRESSES = ("255.255.255.255", "233.89.188.1")
+UBNT_DISCOVERY_PROBE = b"\x01\x00\x00\x00"
+UBNT_DISCOVERY_INTERVAL = 30
+UBNT_DISCOVERY_FIRST_WAIT = 2
+UBNT_PROBE_TIMEOUT = 0.5
+UBNT_TLV_HOSTNAME = 0x0b
+UBNT_TLV_PORT = 0x32
+UNIFI_VAP_PREFIX = "wifi"
+UNIFI_RADIO_BANDS = {"ng": "2.4 GHz", "na": "5 GHz", "6e": "6 GHz"}
+# Wi-Fi VAPs of the MediaTek drivers, as on the UniFi Dream Router: raN on
+# the 2.4 GHz radio, raiN on the 5 GHz one
+MEDIATEK_VAP_RE = re.compile(r"(rai?)\d+")
+MEDIATEK_VAP_BANDS = {"ra": "2.4 GHz", "rai": "5 GHz"}
+POE_DETECTION_STATUS = {1: "disabled", 2: "search", 3: "on", 4: "fault",
+                        5: "test", 6: "fault"}
+POE_DELIVERING_POWER = 3
+SNMP_GET_BATCH_SIZE = 40
+SNMP_BULK_REPETITIONS = 50
+SNMP_VERSIONS = ["1", "2c", "3"]
+SNMP_AUTH_PROTOCOLS = ["MD5", "SHA", "SHA-224", "SHA-256", "SHA-384",
+                       "SHA-512"]
+SNMP_PRIV_PROTOCOLS = ["DES", "AES", "AES-192", "AES-256"]
+
+COUNTERS = {
+    "rx_octets": ("1.3.6.1.2.1.31.1.1.1.6", 64),
+    "tx_octets": ("1.3.6.1.2.1.31.1.1.1.10", 64),
+    "rx_ucast": ("1.3.6.1.2.1.2.2.1.11", 32),
+    "rx_mcast": ("1.3.6.1.2.1.31.1.1.1.2", 32),
+    "rx_bcast": ("1.3.6.1.2.1.31.1.1.1.3", 32),
+    "tx_ucast": ("1.3.6.1.2.1.2.2.1.17", 32),
+    "tx_mcast": ("1.3.6.1.2.1.31.1.1.1.4", 32),
+    "tx_bcast": ("1.3.6.1.2.1.31.1.1.1.5", 32),
+    "rx_discards": ("1.3.6.1.2.1.2.2.1.13", 32),
+    "rx_errors": ("1.3.6.1.2.1.2.2.1.14", 32),
+    "tx_discards": ("1.3.6.1.2.1.2.2.1.19", 32),
+    "tx_errors": ("1.3.6.1.2.1.2.2.1.20", 32),
+}
+
+SORT_MODES = ["port", "rx", "tx", "total"]
+
+
+class SnmpError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Credentials:
+    """SNMP version and credentials of a switch."""
+    version: str = "2c"
+    community: str = "public"
+    user: str = ""
+    auth_protocol: str = "SHA"
+    auth_password: str = ""
+    priv_protocol: str = "AES"
+    priv_password: str = ""
+
+    @property
+    def security_level(self):
+        if self.priv_password:
+            return "authPriv"
+        if self.auth_password:
+            return "authNoPriv"
+        return "noAuthNoPriv"
+
+    def check(self):
+        """Return why these credentials cannot be used, or None."""
+        if self.version != "3":
+            return None
+        if not self.user:
+            return "SNMPv3 needs a user"
+        if self.priv_password and not self.auth_password:
+            return "SNMPv3 privacy password without authentication password"
+        return None
+
+    def describe(self):
+        if self.version == "3":
+            return f"user ('{self.user}') and passwords"
+        return f"community ('{self.community}')"
+
+
+def snmp_conf_string(value):
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+class SnmpConfigs:
+    """Private net-snmp configuration directories holding SNMPv3 secrets.
+
+    Passing SNMPv3 passwords as arguments of the net-snmp tools would show
+    them to all users in the process list. Instead, each set of credentials
+    gets a snmp.conf in a private temporary directory, preferably in
+    $XDG_RUNTIME_DIR so that it is never written to disk, given to the
+    tools with SNMPCONFPATH. The directory is removed on exit.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.base = None
+        self.envs = {}
+
+    def env(self, credentials):
+        """Return the environment of the tools using these credentials."""
+        with self.lock:
+            if credentials not in self.envs:
+                self.envs[credentials] = self._create(credentials)
+            return self.envs[credentials]
+
+    def _create(self, credentials):
+        if self.base is None:
+            runtime = os.environ.get("XDG_RUNTIME_DIR")
+            if not runtime or not os.path.isdir(runtime):
+                runtime = None
+            self.base = tempfile.mkdtemp(prefix="switchtop-", dir=runtime)
+        directory = os.path.join(self.base, str(len(self.envs)))
+        os.mkdir(directory, 0o700)
+        lines = [
+            "defVersion 3",
+            f"defSecurityName {snmp_conf_string(credentials.user)}",
+            f"defSecurityLevel {credentials.security_level}",
+        ]
+        if credentials.auth_password:
+            lines += [
+                f"defAuthType {credentials.auth_protocol}",
+                "defAuthPassphrase "
+                f"{snmp_conf_string(credentials.auth_password)}",
+            ]
+        if credentials.priv_password:
+            lines += [
+                f"defPrivType {credentials.priv_protocol}",
+                "defPrivPassphrase "
+                f"{snmp_conf_string(credentials.priv_password)}",
+            ]
+        fd = os.open(os.path.join(directory, "snmp.conf"),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return {**os.environ, "SNMPCONFPATH": directory,
+                "SNMP_PERSISTENT_DIR": directory}
+
+    def remove(self):
+        with self.lock:
+            if self.base is not None:
+                shutil.rmtree(self.base, ignore_errors=True)
+                self.base = None
+                self.envs = {}
+
+
+SNMP_CONFIGS = SnmpConfigs()
+
+
+class Snmp:
+    def __init__(self, host, credentials, timeout, retries=1):
+        self.credentials = credentials
+        self.error = credentials.check()
+        self.env = None
+        self.walk_cmd = (["snmpwalk"] if credentials.version == "1" else
+                         ["snmpbulkwalk", f"-Cr{SNMP_BULK_REPETITIONS}"])
+        self.options = ["-v", credentials.version]
+        if credentials.version != "3":
+            self.options += ["-c", credentials.community]
+        elif not self.error:
+            self.env = SNMP_CONFIGS.env(credentials)
+        self.options += ["-t", str(timeout), "-r", str(retries), "-Onqet",
+                         host]
+
+    def _run(self, commands):
+        if self.error:
+            raise SnmpError(self.error)
+        procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=self.env)
+                 for cmd in commands]
+        outputs = []
+        for proc in procs:
+            out, err = proc.communicate()
+            if proc.returncode != 0:
+                raise SnmpError(err.strip() or f"{proc.args[0]} failed")
+            outputs.append(out)
+        return outputs
+
+    def walk(self, *columns):
+        commands = [[*self.walk_cmd, *self.options, col] for col in columns]
+        return {col: parse_column(col, out)
+                for col, out in zip(columns, self._run(commands))}
+
+    def walk_by_ifindex(self, *columns):
+        return {col: {index[0]: value for index, value in values.items()}
+                for col, values in self.walk(*columns).items()}
+
+    def get_table(self, columns, indexes):
+        oids = [f"{column}.{index}" for column in columns
+                for index in indexes]
+        batches = [oids[n:n + SNMP_GET_BATCH_SIZE]
+                   for n in range(0, len(oids), SNMP_GET_BATCH_SIZE)]
+        outputs = self._run([["snmpget", *self.options, *batch]
+                             for batch in batches])
+        values = {column: {} for column in columns}
+        for output in outputs:
+            for line in output.splitlines():
+                oid, _, value = line.partition(" ")
+                column, _, index = oid.lstrip(".").rpartition(".")
+                if column in values and not value.startswith("No Such"):
+                    values[column][int(index)] = unquote(value)
+        return values
+
+    def get(self, *oids):
+        out, = self._run([["snmpget", *self.options, *oids]])
+        values = {}
+        for line in out.splitlines():
+            oid, _, value = line.partition(" ")
+            if not value.startswith("No Such"):
+                values[oid.lstrip(".")] = unquote(value)
+        return values
+
+
+def unquote(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    return value
+
+
+def parse_column(column, output):
+    prefix = column + "."
+    values = {}
+    for line in output.splitlines():
+        oid, _, value = line.partition(" ")
+        oid = oid.lstrip(".")
+        if oid.startswith(prefix):
+            index = tuple(int(n) for n in oid[len(prefix):].split("."))
+            values[index] = unquote(value)
+    return values
+
+
+def normalize_mac(value):
+    octets = value.replace(":", " ").replace("-", " ").split()
+    return ":".join(f"{int(octet, 16):02x}" for octet in octets)
+
+
+def to_int(value, default=0):
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Port:
+    index: int
+    name: str
+    descr: str = ""
+    alias: str = ""
+    neighbors: tuple[str, ...] = ()
+    mac_count: int = 0
+    mac: str = ""
+    ip: str = ""
+    hostname: str = ""
+    if_type: int = 0
+    up: bool = False
+    physical: bool = True
+    speed_mbps: int = 0
+    poe_status: str = ""
+    poe_class: str = ""
+    poe_mw: int | None = None
+    poe_mv: int | None = None
+    poe_ma: int | None = None
+    counters: dict[str, int] = field(default_factory=dict)
+    rates: dict[str, float] = field(default_factory=dict)
+    sampled_at: float = 0.0
+
+    @property
+    def description(self):
+        alias = self.alias if self.alias != self.name else ""
+        return " / ".join(filter(None, [alias,
+                                        *(self.neighbors or [self.host])]))
+
+    @property
+    def host(self):
+        if self.mac_count > 1:
+            return f"{self.mac_count} MACs"
+        return self.hostname or self.ip or self.mac
+
+    def rate_sum(self, *names):
+        rates = [self.rates[name] for name in names if name in self.rates]
+        return sum(rates) if rates else None
+
+    @property
+    def rx_bps(self):
+        octets = self.rates.get("rx_octets")
+        return None if octets is None else octets * 8
+
+    @property
+    def tx_bps(self):
+        octets = self.rates.get("tx_octets")
+        return None if octets is None else octets * 8
+
+    @property
+    def rx_util(self):
+        return utilization(self.rx_bps, self.speed_mbps)
+
+    @property
+    def tx_util(self):
+        return utilization(self.tx_bps, self.speed_mbps)
+
+
+def poe_ifindexes(keys, ports):
+    """Map pethPsePortTable (group, port) indexes to ifIndexes.
+
+    RFC 3621 does not tie pethPsePortIndex to ifIndex. Many switches use
+    the ifIndex itself. Others number the PoE ports of each group (a stack
+    unit) from 1, like the last number of the interface name (gi1/0/5,
+    eth-0-5, ...).
+    """
+    ethernet = sorted((p for p in ports.values()
+                       if p.if_type == IF_TYPE_ETHERNET),
+                      key=lambda p: p.index)
+    groups = sorted({group for group, _ in keys})
+    if len(groups) == 1 and all(index in ports
+                                and ports[index].if_type == IF_TYPE_ETHERNET
+                                for _, index in keys):
+        return {key: key[1] for key in keys}
+    numbered = []
+    for port in ethernet:
+        numbers = [int(n) for n in re.findall(r"\d+", port.name)]
+        if numbers:
+            unit = numbers[0] if len(numbers) > 1 else None
+            numbered.append((unit, numbers[-1], port.index))
+    units = sorted({unit for unit, _, _ in numbered if unit is not None})
+    unit_by_group = dict(zip(groups, units))
+    ifindexes = {}
+    for group, index in keys:
+        unit = unit_by_group.get(group)
+        if len(groups) > 1 and unit is None:
+            continue
+        ifindexes[(group, index)] = next(
+            (ifindex for port_unit, number, ifindex in numbered
+             if number == index and (unit is None or port_unit == unit)),
+            None)
+    return {key: i for key, i in ifindexes.items() if i is not None}
+
+
+def utilization(bps, speed_mbps):
+    if bps is None or not speed_mbps:
+        return None
+    return bps / (speed_mbps * 1e6)
+
+
+class Resolver:
+    def __init__(self, enabled):
+        self.enabled = enabled
+        self.names = {}
+
+    def lookup(self, ip):
+        if not self.enabled or not ip:
+            return ""
+        if ip not in self.names:
+            self.names[ip] = ""
+            threading.Thread(target=self._resolve, args=(ip,),
+                             daemon=True).start()
+        return self.names[ip]
+
+    def _resolve(self, ip):
+        try:
+            self.names[ip] = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            pass
+
+
+class Monitor:
+    def __init__(self, snmp, resolver, host, name="", physical_ports=None):
+        self.snmp = snmp
+        self.resolver = resolver
+        self.host = host
+        self.name = name
+        self.physical_ports = physical_ports
+        self.ports = {}
+        self.ifindex_by_bridge_port = {}
+        self.sys_name = ""
+        self.uptime_seconds = None
+        self.cpu_percent = None
+        self.poe_budget_w = None
+        self.poe_used_w = None
+        self.error = ""
+        self.static_refreshed_at = None
+        self.system_refreshed_at = None
+        self.counters_sampled_at = None
+        self.generation = 0
+        self.wake_event = threading.Event()
+
+    def start(self, view):
+        threading.Thread(target=self._run, args=(view,), daemon=True).start()
+
+    def wake(self):
+        self.wake_event.set()
+
+    def _run(self, view):
+        while True:
+            next_poll = time.monotonic() + view.interval
+            self.poll(view)
+            self.wake_event.wait(max(0.0, next_poll - time.monotonic()))
+            self.wake_event.clear()
+
+    def _explain_error(self, error):
+        if not error.startswith("Timeout"):
+            return f"SNMP error: {error}"
+        credentials = self.snmp.credentials.describe()
+        reachable = is_reachable(self.host)
+        if reachable is False:
+            return "host unreachable"
+        if reachable:
+            return ("no SNMP answer: enable SNMP on the switch or check "
+                    f"the {credentials}")
+        return ("no SNMP answer: switch down, SNMP disabled or wrong "
+                f"{credentials}")
+
+    def _refresh_static(self):
+        values = self.snmp.get(SYS_NAME, SYS_OBJECT_ID)
+        self.sys_name = values.get(SYS_NAME, "")
+        object_id = values.get(SYS_OBJECT_ID, "").lstrip(".")
+        interfaces = {}
+        if (object_id + ".").startswith(UBNT_ENTERPRISE + "."):
+            interfaces = self._unifi_interfaces()
+        elif self.physical_ports is None:
+            self.physical_ports = ubiquiti_ports(self.host)
+        data = self.snmp.walk_by_ifindex(IF_NAME, IF_DESCR, IF_ALIAS,
+                                         IF_TYPE, IF_OPER_STATUS,
+                                         DOT1D_BASE_PORT_IFINDEX)
+        if not interfaces and self.physical_ports:
+            interfaces = dict.fromkeys(self.physical_ports, "")
+            interfaces.update(mediatek_vaps(data))
+        physical = set(interfaces)
+        self.ifindex_by_bridge_port = {
+            bridge_port: to_int(ifindex) for bridge_port, ifindex
+            in data[DOT1D_BASE_PORT_IFINDEX].items()}
+        bridged = set(self.ifindex_by_bridge_port.values())
+        ports = {}
+        for index, name in data[IF_NAME].items():
+            port = self.ports.get(index) or Port(index, name)
+            # Some switches append a description, as in "port 1: Gigabit
+            # Copper", which would not fit in the port column.
+            port.name = name.partition(": ")[0]
+            port.descr = data[IF_DESCR].get(index, "")
+            # Linux agents set the alias of an interface to its name
+            alias = data[IF_ALIAS].get(index, "")
+            if alias in ("", name):
+                alias = interfaces.get(name, "")
+            port.alias = alias
+            port.if_type = to_int(data[IF_TYPE].get(index, "0"))
+            port.up = (to_int(data[IF_OPER_STATUS].get(index, "0"))
+                       == OPER_STATUS_UP)
+            # On a switch, the front ports and LAGs are bridge ports, the
+            # VLAN interfaces and other virtual interfaces are not.
+            port.physical = ((not physical or name in physical)
+                             and (not bridged or index in bridged))
+            ports[index] = port
+        self.ports = ports
+        self._refresh_neighbors()
+        self._refresh_hosts()
+        self.static_refreshed_at = time.monotonic()
+
+    def _unifi_interfaces(self):
+        """Return the ports of a UniFi access point, with descriptions.
+
+        The UniFi agent reports every Linux interface, but its private MIB
+        lists the real Ethernet ports and the Wi-Fi VAPs (one per SSID and
+        radio). The VAPs are described by their SSID and band. Other VAPs,
+        like the vwire wireless mesh uplinks, are left out.
+        """
+        try:
+            data = self.snmp.walk(UNIFI_IF_NAME, UNIFI_VAP_NAME,
+                                  UNIFI_VAP_ESSID, UNIFI_VAP_RADIO)
+        except SnmpError:
+            return {}
+        interfaces = {name: "" for name in data[UNIFI_IF_NAME].values()}
+        for key, name in data[UNIFI_VAP_NAME].items():
+            if not name.startswith(UNIFI_VAP_PREFIX):
+                continue
+            radio = data[UNIFI_VAP_RADIO].get(key, "")
+            band = UNIFI_RADIO_BANDS.get(radio, radio)
+            essid = data[UNIFI_VAP_ESSID].get(key, "")
+            interfaces[name] = f"{essid} ({band})" if band else essid
+        return interfaces
+
+    def _refresh_neighbors(self):
+        try:
+            data = self.snmp.walk(LLDP_LOC_PORT_ID_SUBTYPE, LLDP_LOC_PORT_ID,
+                                  LLDP_LOC_PORT_DESC, LLDP_REM_CHASSIS_ID,
+                                  LLDP_REM_PORT_DESC, LLDP_REM_SYS_NAME)
+        except SnmpError:
+            return
+        neighbors = {}
+        for key, chassis_id in data[LLDP_REM_CHASSIS_ID].items():
+            _, local_port, _ = key
+            ifindex = self._lldp_ifindex(local_port, data)
+            if ifindex is None:
+                continue
+            label = data[LLDP_REM_SYS_NAME].get(key) or chassis_id
+            remote_port = data[LLDP_REM_PORT_DESC].get(key)
+            if remote_port:
+                label += f" ({remote_port})"
+            neighbors.setdefault(ifindex, []).append(label)
+        for port in self.ports.values():
+            port.neighbors = tuple(sorted(neighbors.get(port.index, [])))
+
+    def _lldp_ifindex(self, port_num, data):
+        """Find the ifIndex of an LLDP local port number.
+
+        The port is matched by its LLDP port ID or description when they
+        name an interface. Otherwise, LLDP-MIB defines the port number as
+        the dot1dBasePort on a bridge, and as the ifIndex elsewhere.
+        """
+        key = (port_num,)
+        subtype = to_int(data[LLDP_LOC_PORT_ID_SUBTYPE].get(key, "0"))
+        port_id = data[LLDP_LOC_PORT_ID].get(key, "")
+        port_desc = data[LLDP_LOC_PORT_DESC].get(key, "")
+        ports = self.ports.values()
+        by_name = {p.name: p.index for p in ports}
+        by_descr = {p.descr: p.index for p in ports if p.descr}
+        by_alias = {p.alias: p.index for p in ports if p.alias}
+        candidates = [
+            by_alias.get(port_id)
+            if subtype == LLDP_PORT_ID_INTERFACE_ALIAS else None,
+            by_name.get(port_id),
+            by_descr.get(port_id),
+            by_name.get(port_desc),
+            by_descr.get(port_desc),
+            to_int(port_id, None) if subtype == LLDP_PORT_ID_LOCAL else None,
+            self.ifindex_by_bridge_port.get(port_num),
+            port_num,
+        ]
+        return next((i for i in candidates if i in self.ports), None)
+
+    def _refresh_hosts(self):
+        try:
+            data = self.snmp.walk(DOT1Q_TP_FDB_PORT,
+                                  IP_NET_TO_MEDIA_PHYS_ADDRESS)
+        except SnmpError:
+            return
+        macs = {}
+        for (_, *mac_octets), bridge_port in data[DOT1Q_TP_FDB_PORT].items():
+            ifindex = self.ifindex_by_bridge_port.get(to_int(bridge_port))
+            if ifindex:
+                mac = ":".join(f"{octet:02x}" for octet in mac_octets)
+                macs.setdefault(ifindex, set()).add(mac)
+        ip_by_mac = {
+            normalize_mac(mac): ".".join(map(str, ip))
+            for (_, *ip), mac in data[IP_NET_TO_MEDIA_PHYS_ADDRESS].items()}
+        for port in self.ports.values():
+            port_macs = macs.get(port.index, set())
+            port.mac_count = len(port_macs)
+            port.mac = next(iter(port_macs)) if len(port_macs) == 1 else ""
+            port.ip = ip_by_mac.get(port.mac, "")
+
+    def _refresh_system(self):
+        values = self.snmp.get(SYS_UP_TIME, CISCOSB_CPU_UTIL_LAST_MINUTE,
+                               PETH_MAIN_PSE_POWER, PETH_MAIN_PSE_CONSUMPTION)
+
+        def optional_int(oid):
+            return to_int(values[oid], None) if oid in values else None
+
+        uptime_ticks = optional_int(SYS_UP_TIME)
+        self.uptime_seconds = (None if uptime_ticks is None
+                               else uptime_ticks // TIMETICKS_PER_SECOND)
+        self.cpu_percent = optional_int(CISCOSB_CPU_UTIL_LAST_MINUTE)
+        self.poe_budget_w = optional_int(PETH_MAIN_PSE_POWER)
+        self.poe_used_w = optional_int(PETH_MAIN_PSE_CONSUMPTION)
+        self.system_refreshed_at = time.monotonic()
+
+    def _refresh_poe(self, indexes):
+        columns = [PETH_PSE_PORT_DETECTION_STATUS, PETH_PSE_PORT_POWER_CLASS,
+                   CISCOSB_POE_PORT_VOLTAGE_MV, CISCOSB_POE_PORT_CURRENT_MA,
+                   CISCOSB_POE_PORT_POWER_MW]
+        try:
+            data = self.snmp.walk(*columns)
+        except SnmpError:
+            return
+        ifindexes = poe_ifindexes(data[PETH_PSE_PORT_DETECTION_STATUS],
+                                  self.ports)
+        by_ifindex = {column: {ifindexes[key]: to_int(value, None)
+                               for key, value in data[column].items()
+                               if key in ifindexes}
+                      for column in columns}
+        for i in indexes:
+            port = self.ports[i]
+            status = by_ifindex[PETH_PSE_PORT_DETECTION_STATUS].get(i)
+            power_class = by_ifindex[PETH_PSE_PORT_POWER_CLASS].get(i)
+            port.poe_status = POE_DETECTION_STATUS.get(status, "")
+            port.poe_class = (str(power_class - 1)
+                              if status == POE_DELIVERING_POWER
+                              and power_class else "")
+            port.poe_mw = by_ifindex[CISCOSB_POE_PORT_POWER_MW].get(i)
+            port.poe_mv = by_ifindex[CISCOSB_POE_PORT_VOLTAGE_MV].get(i)
+            port.poe_ma = by_ifindex[CISCOSB_POE_PORT_CURRENT_MA].get(i)
+
+    def poll(self, view):
+        self._poll(view)
+        self.generation += 1
+
+    def _poll(self, view):
+        counters_wanted = {"rx_octets", "tx_octets", *view.counters}
+        try:
+            if is_due(self.static_refreshed_at, STATIC_REFRESH_SECONDS):
+                self._refresh_static()
+            indexes = [p.index for p in self.ports.values()
+                       if view.show_all or view.is_switch_port(p)]
+            data = self.snmp.get_table(
+                [IF_OPER_STATUS, IF_HIGH_SPEED,
+                 *(COUNTERS[name][0] for name in counters_wanted)], indexes)
+            now = time.monotonic()
+            if is_due(self.system_refreshed_at, SYSTEM_REFRESH_SECONDS):
+                self._refresh_system()
+            if view.mode == "poe":
+                self._refresh_poe([i for i in indexes
+                                   if self.ports[i].if_type == IF_TYPE_ETHERNET])
+        except (SnmpError, OSError) as e:
+            error = str(e).splitlines()[0] if str(e) else repr(e)
+            self.error = self._explain_error(error)
+            return
+        self.error = ""
+        counters_by_port = {
+            i: {name: to_int(data[COUNTERS[name][0]][i])
+                for name in counters_wanted if i in data[COUNTERS[name][0]]}
+            for i in indexes}
+        # Some agents, like the UniFi access points one, only update their
+        # counters every few seconds. A sample where no counter of any port
+        # changed would show all rates at 0, and the next one twice the
+        # real rates: skip it, unless the counters stay frozen for long.
+        frozen = (indexes and all(self.ports[i].counters == counters_by_port[i]
+                                  for i in indexes)
+                  and not is_due(self.counters_sampled_at,
+                                 COUNTER_FREEZE_SECONDS))
+        for i in indexes:
+            port = self.ports[i]
+            port.up = to_int(data[IF_OPER_STATUS].get(i, "0")) == OPER_STATUS_UP
+            port.speed_mbps = to_int(data[IF_HIGH_SPEED].get(i, "0"))
+            port.hostname = self.resolver.lookup(port.ip)
+            if frozen:
+                continue
+            counters = counters_by_port[i]
+            elapsed = now - port.sampled_at
+            port.rates = {
+                name: counter_rate(port.counters[name], value,
+                                   COUNTERS[name][1], elapsed)
+                for name, value in counters.items() if name in port.counters}
+            port.counters = counters
+            port.sampled_at = now
+        if not frozen:
+            self.counters_sampled_at = now
+
+
+def is_reachable(host):
+    try:
+        result = subprocess.run(["ping", "-c", "1", "-W", "1", host],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 1: False}.get(result.returncode)
+
+
+def is_due(refreshed_at, period):
+    return refreshed_at is None or time.monotonic() - refreshed_at > period
+
+
+def counter_rate(before, after, bits, elapsed):
+    return (after - before) % 2**bits / elapsed
+
+
+@dataclass
+class View:
+    interval: float
+    show_all: bool
+    hide_down: bool = False
+    bytes_mode: bool = False
+    sort_mode: str = "port"
+    mode: str = "traffic"
+    offset: int = 0
+
+    @property
+    def columns(self):
+        return VIEWS[self.mode].columns
+
+    @property
+    def counters(self):
+        return VIEWS[self.mode].counters
+
+    def cells(self, port):
+        return VIEWS[self.mode].cells(port, self)
+
+    @staticmethod
+    def is_switch_port(port):
+        return port.physical and (
+            port.if_type == IF_TYPE_ETHERNET
+            or (port.if_type == IF_TYPE_LAG and port.up))
+
+    def visible_ports(self, ports):
+        selected = [p for p in ports.values()
+                    if (self.show_all or self.is_switch_port(p))
+                    and (p.up or not self.hide_down)]
+        sort_keys = {
+            "port": lambda p: p.index,
+            "rx": lambda p: -(p.rx_bps or 0),
+            "tx": lambda p: -(p.tx_bps or 0),
+            "total": lambda p: -((p.rx_bps or 0) + (p.tx_bps or 0)),
+        }
+        return sorted(selected, key=sort_keys[self.sort_mode])
+
+
+def format_rate(bps, bytes_mode):
+    if bps is None:
+        return "-"
+    value, unit = (bps / 8, "B/s") if bytes_mode else (bps, "b/s")
+    for prefix in ("", "K", "M", "G", "T"):
+        if value < 1000 or prefix == "T":
+            break
+        value /= 1000
+    return f"{value:.0f} {unit}" if not prefix else f"{value:.1f} {prefix}{unit}"
+
+
+def format_speed(mbps):
+    if not mbps:
+        return "-"
+    if mbps >= 1000:
+        return f"{mbps / 1000:g}G"
+    return f"{mbps}M"
+
+
+def format_count(value):
+    if value is None:
+        return "-"
+    for prefix in ("", "K", "M", "G"):
+        if value < 1000 or prefix == "G":
+            break
+        value /= 1000
+    return f"{value:.0f}" if not prefix else f"{value:.1f}{prefix}"
+
+
+def format_milli(value, unit):
+    return "-" if value is None else f"{value / 1000:.1f} {unit}"
+
+
+def format_uptime(seconds):
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    return f"{days}d {hours:02}:{seconds // 60:02}"
+
+
+def traffic_cells(port, view):
+    return [port.name, port.description, "up" if port.up else "down",
+            format_speed(port.speed_mbps) if port.up else "-",
+            format_rate(port.rx_bps, view.bytes_mode),
+            format_rate(port.tx_bps, view.bytes_mode)]
+
+
+def packet_cells(port, view):
+    return [port.name, port.description, "up" if port.up else "down",
+            *(format_count(port.rates.get(name))
+              for name in ("rx_ucast", "rx_mcast", "rx_bcast",
+                           "tx_ucast", "tx_mcast", "tx_bcast")),
+            format_count(port.rate_sum("rx_errors", "tx_errors")),
+            format_count(port.rate_sum("rx_discards", "tx_discards"))]
+
+
+def poe_cells(port, view):
+    return [port.name, port.description, "up" if port.up else "down",
+            port.poe_status or "-", port.poe_class or "-",
+            format_milli(port.poe_mw, "W"), format_milli(port.poe_mv, "V"),
+            "-" if port.poe_ma is None else f"{port.poe_ma} mA"]
+
+
+TRAFFIC_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
+                   ("SPEED", 6, ">"), ("RX", 12, ">"), ("TX", 12, ">")]
+PACKET_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4, "<"),
+                  ("RX UC", 7, ">"), ("RX MC", 7, ">"), ("RX BC", 7, ">"),
+                  ("TX UC", 7, ">"), ("TX MC", 7, ">"), ("TX BC", 7, ">"),
+                  ("ERR", 6, ">"), ("DROP", 6, ">")]
+POE_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
+               ("POE", 8, "<"), ("CLASS", 5, ">"), ("POWER", 8, ">"),
+               ("VOLTAGE", 8, ">"), ("CURRENT", 8, ">")]
+ALERT_COLUMNS = ("ERR", "DROP")
+
+
+@dataclass(frozen=True)
+class ViewSpec:
+    columns: list
+    cells: object
+    counters: tuple[str, ...] = ()
+
+
+VIEWS = {
+    "traffic": ViewSpec(TRAFFIC_COLUMNS, traffic_cells),
+    "packets": ViewSpec(PACKET_COLUMNS, packet_cells,
+                        ("rx_ucast", "rx_mcast", "rx_bcast", "tx_ucast",
+                         "tx_mcast", "tx_bcast", "rx_errors", "tx_errors",
+                         "rx_discards", "tx_discards")),
+    "poe": ViewSpec(POE_COLUMNS, poe_cells),
+}
+
+
+def fit(text, width, align):
+    return f"{text[:width]:{align}{width}}"
+
+
+def header_line(view):
+    return " ".join(fit(title, width, align)
+                    for title, width, align in view.columns)
+
+
+def port_line(port, view):
+    return " ".join(fit(cell, width, align)
+                    for cell, (_, width, align)
+                    in zip(view.cells(port), view.columns))
+
+
+def status_line(view):
+    return (f"switchtop - {time.strftime('%H:%M:%S')} - View: {view.mode} - "
+            f"Sort: {view.sort_mode} - Interval: {view.interval:g}s")
+
+
+def switch_line(monitor, ports, view):
+    label = monitor.sys_name or monitor.name
+    name = f"{label} ({monitor.host})" if label else monitor.host
+    if monitor.error:
+        return f"{name} - {monitor.error}"
+    if not monitor.generation:
+        return f"{name} - connecting..."
+    parts = [name]
+    if monitor.uptime_seconds is not None:
+        parts.append(f"up {format_uptime(monitor.uptime_seconds)}")
+    if monitor.cpu_percent is not None:
+        parts.append(f"CPU {monitor.cpu_percent}%")
+    if monitor.poe_budget_w is not None:
+        parts.append(f"PoE {monitor.poe_used_w or 0}/{monitor.poe_budget_w} W")
+    rx = sum(p.rx_bps or 0 for p in ports)
+    tx = sum(p.tx_bps or 0 for p in ports)
+    parts.append(f"ports up {sum(p.up for p in ports)}/{len(ports)}")
+    parts.append(f"RX {format_rate(rx, view.bytes_mode)} "
+                 f"TX {format_rate(tx, view.bytes_mode)}")
+    return " - ".join(parts)
+
+
+@dataclass
+class SwitchRow:
+    text: str
+    error: bool
+
+
+def screen_rows(monitors, view):
+    rows = []
+    for monitor in monitors:
+        ports = view.visible_ports(monitor.ports)
+        if rows:
+            rows.append(None)
+        rows.append(SwitchRow(switch_line(monitor, ports, view),
+                              bool(monitor.error)))
+        if monitor.generation:
+            rows.extend(ports)
+    return rows
+
+
+def poll_all(monitors, view):
+    threads = [threading.Thread(target=monitor.poll, args=(view,))
+               for monitor in monitors]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def run_batch(monitors, view, count):
+    poll_all(monitors, view)
+    for i in range(count):
+        time.sleep(view.interval)
+        poll_all(monitors, view)
+        print(status_line(view))
+        print(header_line(view))
+        for row in screen_rows(monitors, view):
+            if row is None:
+                print()
+            elif isinstance(row, SwitchRow):
+                print(row.text)
+            else:
+                print(port_line(row, view))
+        if i < count - 1:
+            print()
+
+
+class Screen:
+    HELP = ("q:quit  v:view  s:sort  d:hide down  b:bits/bytes  "
+            "+/-:interval  arrows/PgUp/PgDn:scroll")
+    BODY_TOP = 2
+    MIN_BAR_WIDTH = 5
+
+    def __init__(self, stdscr, switches, view):
+        self.stdscr = stdscr
+        self.switches = switches
+        self.view = view
+        curses.curs_set(0)
+        curses.use_default_colors()
+        for pair, color in enumerate((curses.COLOR_GREEN, curses.COLOR_RED,
+                                      curses.COLOR_YELLOW), start=1):
+            curses.init_pair(pair, color, -1)
+        self.green, self.red, self.yellow = (curses.color_pair(n)
+                                             for n in (1, 2, 3))
+        self.rows = []
+        self.drawn_generation = None
+
+    def put(self, y, x, text, attr=0):
+        height, width = self.stdscr.getmaxyx()
+        if y >= height or x >= width - 1:
+            return
+        try:
+            self.stdscr.addnstr(y, x, text, width - 1 - x, attr)
+        except curses.error:
+            pass
+
+    def util_attr(self, util):
+        if util is None or util < 0.5:
+            return self.green
+        return self.yellow if util < 0.8 else self.red | curses.A_BOLD
+
+    def draw_row(self, y, row):
+        if row is None:
+            return
+        if isinstance(row, SwitchRow):
+            attr = self.red if row.error else 0
+            self.put(y, 0, row.text, attr | curses.A_BOLD)
+        else:
+            self.draw_port(y, row)
+
+    def draw_port(self, y, port):
+        x = 0
+        for cell, (title, width, align) in zip(self.view.cells(port),
+                                               self.view.columns):
+            attr = 0
+            if title == "ST" or (title == "POE" and cell == "on"):
+                attr = self.green if cell in ("up", "on") else self.red
+            elif title == "POE" and cell == "fault":
+                attr = self.red | curses.A_BOLD
+            elif title in ALERT_COLUMNS and cell not in ("0", "-"):
+                attr = self.red | curses.A_BOLD
+            self.put(y, x, fit(cell, width, align), attr)
+            x += width + 1
+        if self.view.mode == "traffic":
+            self.draw_bars(y, port)
+
+    def bar_slots(self):
+        x = sum(width + 1 for _, width, _ in self.view.columns)
+        half = (self.stdscr.getmaxyx()[1] - 1 - x) // 2
+        inner = half - 3
+        if inner < self.MIN_BAR_WIDTH:
+            return []
+        return [(x, inner), (x + half, inner)]
+
+    def draw_bars(self, y, port):
+        for (x, inner), util in zip(self.bar_slots(),
+                                    (port.rx_util, port.tx_util)):
+            if util is None:
+                continue
+            filled = min(inner, round(util * inner))
+            self.put(y, x, "[")
+            self.put(y, x + 1, "|" * filled, self.util_attr(util))
+            self.put(y, x + 1 + inner, "]")
+
+    def draw_bar_titles(self, y):
+        for (x, _), title in zip(self.bar_slots(), ("RX LOAD", "TX LOAD")):
+            self.put(y, x + 1, title, curses.A_REVERSE)
+
+    def body_height(self):
+        return max(1, self.stdscr.getmaxyx()[0] - self.BODY_TOP - 1)
+
+    def draw(self):
+        self.stdscr.erase()
+        self.rows = (self.switches.status_rows()
+                     + screen_rows(self.switches.monitors, self.view))
+        self.clamp_offset()
+        width = self.stdscr.getmaxyx()[1]
+        self.put(0, 0, status_line(self.view), curses.A_BOLD)
+        self.put(1, 0, header_line(self.view).ljust(width), curses.A_REVERSE)
+        if self.view.mode == "traffic":
+            self.draw_bar_titles(1)
+        visible = self.rows[self.view.offset:
+                            self.view.offset + self.body_height()]
+        for y, row in enumerate(visible, start=self.BODY_TOP):
+            self.draw_row(y, row)
+        self.put(self.stdscr.getmaxyx()[0] - 1, 0, self.HELP, curses.A_DIM)
+        self.stdscr.refresh()
+
+    def clamp_offset(self):
+        max_offset = max(0, len(self.rows) - self.body_height())
+        self.view.offset = min(max(0, self.view.offset), max_offset)
+
+    def handle_key(self, key):
+        view = self.view
+        page = self.body_height()
+        actions = {
+            ord("v"): self.next_view,
+            ord("s"): lambda: setattr(view, "sort_mode", SORT_MODES[
+                (SORT_MODES.index(view.sort_mode) + 1) % len(SORT_MODES)]),
+            ord("d"): lambda: setattr(view, "hide_down", not view.hide_down),
+            ord("b"): lambda: setattr(view, "bytes_mode", not view.bytes_mode),
+            ord("+"): lambda: setattr(view, "interval", view.interval + 1),
+            ord("-"): lambda: setattr(view, "interval",
+                                      max(1, view.interval - 1)),
+            curses.KEY_DOWN: lambda: setattr(view, "offset", view.offset + 1),
+            curses.KEY_UP: lambda: setattr(view, "offset", view.offset - 1),
+            curses.KEY_NPAGE: lambda: setattr(view, "offset",
+                                              view.offset + page),
+            curses.KEY_PPAGE: lambda: setattr(view, "offset",
+                                              view.offset - page),
+        }
+        if key in actions:
+            actions[key]()
+
+    def next_view(self):
+        views = list(VIEWS)
+        self.view.mode = views[(views.index(self.view.mode) + 1) % len(views)]
+        for monitor in self.switches.monitors:
+            monitor.wake()
+
+    def loop(self):
+        self.stdscr.timeout(100)
+        for monitor in self.switches.monitors:
+            monitor.start(self.view)
+        while True:
+            for monitor in self.switches.add_discovered():
+                monitor.start(self.view)
+            monitors = self.switches.monitors
+            generation = (len(monitors), sum(m.generation for m in monitors),
+                          int(time.time()))
+            if generation != self.drawn_generation:
+                self.drawn_generation = generation
+                self.draw()
+            key = self.stdscr.getch()
+            if key in (ord("q"), ord("Q")):
+                return
+            if key != -1:
+                self.handle_key(key)
+                self.draw()
+
+
+class Discovery:
+    """Find switches announced over mDNS or the Ubiquiti protocol."""
+
+    def __init__(self, switch_settings, skip):
+        self.switch_settings = switch_settings
+        self.seen = set(skip)
+        self.found = queue.Queue()
+        self.lock = threading.Lock()
+        self.pending_checks = 0
+        self.last_activity = time.monotonic()
+        self.stopped = threading.Event()
+        self.error = ""
+        self.process = None
+        try:
+            self.process = subprocess.Popen(
+                ["avahi-browse", "--resolve", "--parsable", "_http._tcp"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except FileNotFoundError:
+            self.error = "avahi-browse not found, install avahi"
+        else:
+            threading.Thread(target=self._read_mdns, daemon=True).start()
+        with self.lock:
+            self.pending_checks += 1
+        threading.Thread(target=self._probe_ubiquiti, daemon=True).start()
+
+    def _read_mdns(self):
+        for line in self.process.stdout:
+            self.last_activity = time.monotonic()
+            fields = line.rstrip("\n").split(";")
+            if len(fields) <= 7 or fields[0] != "=" or fields[2] != "IPv4":
+                continue
+            address, name = fields[7], fields[6]
+            if CISCO_SB_WEB_LOGIN_PATH in line:
+                self._candidate(address, name, None, ())
+            else:
+                self._candidate(address, name, is_cisco_switch, ())
+        if self.process.wait() > 0:
+            self.error = (self.process.stderr.read().strip()
+                          or "avahi-browse failed")
+
+    def _probe_ubiquiti(self):
+        first_round_end = time.monotonic() + UBNT_DISCOVERY_FIRST_WAIT
+        next_probe = 0.0
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.5)
+            while not self.stopped.is_set():
+                now = time.monotonic()
+                if first_round_end and now >= first_round_end:
+                    first_round_end = None
+                    self._check_done()
+                if now >= next_probe:
+                    next_probe = now + UBNT_DISCOVERY_INTERVAL
+                    for address in UBNT_DISCOVERY_ADDRESSES:
+                        try:
+                            sock.sendto(UBNT_DISCOVERY_PROBE,
+                                        (address, UBNT_DISCOVERY_PORT))
+                        except OSError:
+                            pass
+                try:
+                    packet, (address, _) = sock.recvfrom(4096)
+                except OSError:
+                    continue
+                reply = parse_ubiquiti_reply(packet)
+                if reply is not None:
+                    self.last_activity = time.monotonic()
+                    self._candidate(address, reply[0], answers_snmp, None)
+
+    def _candidate(self, address, name, check, ports):
+        with self.lock:
+            if address in self.seen:
+                return
+            self.seen.add(address)
+            if check is None:
+                self.found.put((address, name, ports))
+                return
+            self.pending_checks += 1
+        threading.Thread(target=self._check,
+                         args=(address, name, check, ports),
+                         daemon=True).start()
+
+    def _check(self, address, name, check, ports):
+        try:
+            credentials = self.switch_settings.get(address, name)
+            if check(address, credentials):
+                self.found.put((address, name, ports))
+        finally:
+            self._check_done()
+
+    def _check_done(self):
+        with self.lock:
+            self.pending_checks -= 1
+        self.last_activity = time.monotonic()
+
+    def new_switches(self):
+        addresses = []
+        while not self.found.empty():
+            addresses.append(self.found.get())
+        return addresses
+
+    def wait_until_quiet(self, quiet_seconds, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                checking = self.pending_checks > 0
+            exited = self.process is None or self.process.poll() is not None
+            quiet = time.monotonic() - self.last_activity >= quiet_seconds
+            if not checking and (exited or quiet):
+                return
+            time.sleep(0.1)
+
+    def stop(self):
+        self.stopped.set()
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+
+
+def parse_ubiquiti_reply(packet):
+    """Return the host name and port names of a Ubiquiti discovery reply.
+
+    A reply is a 4-byte header (version 1, command 0, length) followed by
+    type-length-value fields with a 1-byte type and a 2-byte length. Recent
+    firmwares describe each front port in a field holding a MAC address,
+    an IPv4 address and a JSON object such as {"type": "LAN", "name":
+    "eth0", ...}. Return None if the packet is not a reply.
+    """
+    if len(packet) <= 4 or packet[0] != 1 or packet[1] != 0:
+        return None
+    name = ""
+    ports = []
+    offset = 4
+    while offset + 3 <= len(packet):
+        kind = packet[offset]
+        length = int.from_bytes(packet[offset + 1:offset + 3], "big")
+        value = packet[offset + 3:offset + 3 + length]
+        if kind == UBNT_TLV_HOSTNAME:
+            name = value.decode(errors="replace")
+        elif kind == UBNT_TLV_PORT and b"{" in value:
+            try:
+                port = json.loads(value[value.index(b"{"):])
+                ports.append(port["name"])
+            except (ValueError, TypeError, KeyError):
+                pass
+        offset += 3 + length
+    return name, tuple(ports)
+
+
+def mediatek_vaps(data):
+    """Return the active Wi-Fi VAPs of a MediaTek device, with their band.
+
+    Devices like the UniFi Dream Router report their VAPs (one per SSID and
+    radio) without their SSID. Keep those that are up: the driver creates
+    more than are used. The wireless mesh uplink, which carries tagged
+    VLANs (raiN.VLAN), and other interfaces like the WDS links are left
+    out.
+    """
+    names = data[IF_NAME].values()
+    trunks = {name.partition(".")[0] for name in names if "." in name}
+    vaps = {}
+    for index, name in data[IF_NAME].items():
+        match = MEDIATEK_VAP_RE.fullmatch(name)
+        if (match and name not in trunks
+                and to_int(data[IF_OPER_STATUS].get(index, "0"))
+                == OPER_STATUS_UP):
+            vaps[name] = MEDIATEK_VAP_BANDS[match[1]]
+    return vaps
+
+
+def ubiquiti_ports(host):
+    """Ask a host for its front port names with a Ubiquiti discovery probe.
+
+    Return an empty tuple if it is not a Ubiquiti device or does not tell.
+    """
+    reply = ubiquiti_reply(host)
+    return reply[1] if reply else ()
+
+
+def ubiquiti_reply(host):
+    """Send a Ubiquiti discovery probe and return the host name and ports.
+
+    Devices only answer broadcast and multicast probes, so keep the replies
+    coming from the host. A device may send several replies (e.g. one per
+    service), only some of them listing the ports: prefer those. Return
+    None if the host does not answer.
+    """
+    deadline = time.monotonic() + UBNT_PROBE_TIMEOUT
+    first = None
+    try:
+        address = socket.gethostbyname(host)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            for destination in UBNT_DISCOVERY_ADDRESSES:
+                sock.sendto(UBNT_DISCOVERY_PROBE,
+                            (destination, UBNT_DISCOVERY_PORT))
+            while (remaining := deadline - time.monotonic()) > 0:
+                sock.settimeout(remaining)
+                packet, (source, _) = sock.recvfrom(4096)
+                reply = parse_ubiquiti_reply(packet)
+                if source != address or reply is None:
+                    continue
+                if reply[1]:
+                    return reply
+                first = first or reply
+    except OSError:
+        pass
+    return first
+
+
+def snmp_object_id(address, credentials):
+    snmp = Snmp(address, credentials, DISCOVERY_SNMP_TIMEOUT, retries=0)
+    try:
+        return snmp.get(SYS_OBJECT_ID).get(SYS_OBJECT_ID, "").lstrip(".")
+    except SnmpError:
+        return ""
+
+
+def is_cisco_switch(address, credentials):
+    object_id = snmp_object_id(address, credentials)
+    return object_id.startswith(CISCO_ENTERPRISE_PREFIX)
+
+
+def answers_snmp(address, credentials):
+    return bool(snmp_object_id(address, credentials))
+
+
+class SwitchSet:
+    def __init__(self, make_monitor, hosts, discovery):
+        self.make_monitor = make_monitor
+        self.discovery = discovery
+        self.given = [make_monitor(host) for host in hosts]
+        self.discovered = []
+
+    @property
+    def monitors(self):
+        return self.given + self.discovered
+
+    def add_discovered(self):
+        if self.discovery is None:
+            return []
+        monitors = [self.make_monitor(address, name, ports)
+                    for address, name, ports
+                    in self.discovery.new_switches()]
+        self.discovered = sorted(self.discovered + monitors,
+                                 key=lambda m: ipaddress.ip_address(m.host))
+        return monitors
+
+    def status_rows(self):
+        if self.discovery and self.discovery.error:
+            return [SwitchRow(f"mDNS discovery failed: "
+                              f"{self.discovery.error}", True)]
+        if not self.monitors:
+            return [SwitchRow("Waiting for switches to be discovered...",
+                              False)]
+        return []
+
+
+def resolve_address(host):
+    try:
+        return socket.gethostbyname(host)
+    except OSError:
+        return host
+
+
+def feature_report(monitor):
+    """List the features switchtop can show for a switch.
+
+    The switch is polled like when monitoring it, then the MIBs behind each
+    feature are checked, to tell a missing MIB from an empty table (e.g. no
+    LLDP neighbor yet). Return (supported, feature, detail) tuples.
+    """
+    packets_view = View(interval=0, show_all=False, mode="packets")
+    monitor.poll(packets_view)
+    if monitor.error:
+        raise SnmpError(monitor.error)
+    ports = [p for p in monitor.ports.values()
+             if packets_view.is_switch_port(p)]
+    counters = {name for p in ports for name in p.counters}
+    monitor.poll(View(interval=0, show_all=False, mode="poe"))
+    tables = monitor.snmp.walk(LLDP_LOC_PORT_ID, DOT1Q_TP_FDB_PORT,
+                               IP_NET_TO_MEDIA_PHYS_ADDRESS,
+                               PETH_PSE_PORT_DETECTION_STATUS)
+    rows = []
+
+    def add(supported, feature, detail):
+        rows.append((supported, feature, detail))
+
+    if ports:
+        add(True, "Ports", f"{len(ports)}: {ports[0].name} ... "
+                           f"{ports[-1].name}" if len(ports) > 1
+            else f"1: {ports[0].name}")
+    else:
+        add(False, "Ports", "no Ethernet port found, try -a")
+    rate_ports = sum("rx_octets" in p.counters for p in ports)
+    add(rate_ports > 0, "Traffic rates",
+        f"64-bit octet counters on {rate_ports}/{len(ports)} ports"
+        if rate_ports else "no 64-bit octet counters (IF-MIB ifXTable)")
+    groups = {"unicast": ("rx_ucast", "tx_ucast"),
+              "multicast": ("rx_mcast", "tx_mcast"),
+              "broadcast": ("rx_bcast", "tx_bcast"),
+              "errors": ("rx_errors", "tx_errors"),
+              "discards": ("rx_discards", "tx_discards")}
+    present = [g for g, names in groups.items() if counters & set(names)]
+    missing = [g for g in groups if g not in present]
+    add(bool(present), "Packet counters",
+        ", ".join(present) + (f" (no {', '.join(missing)})"
+                              if missing and present else "")
+        if present else "no packet counters")
+    up_ports = [p for p in ports if p.up]
+    add(any(p.speed_mbps for p in up_ports), "Link speed",
+        "ifHighSpeed" if any(p.speed_mbps for p in up_ports)
+        else "no speed reported by the ports that are up")
+    aliased = sum(bool(p.alias) and p.alias != p.name for p in ports)
+    add(True, "Port aliases", f"set on {aliased}/{len(ports)} ports")
+    if tables[LLDP_LOC_PORT_ID]:
+        neighbors = sum(len(p.neighbors) for p in ports)
+        add(True, "LLDP neighbors",
+            f"{neighbors} neighbor(s) on "
+            f"{sum(bool(p.neighbors) for p in ports)} port(s)")
+    else:
+        add(False, "LLDP neighbors", "LLDP-MIB not available")
+    if tables[DOT1Q_TP_FDB_PORT]:
+        arp = ("IP addresses from the ARP table"
+               if tables[IP_NET_TO_MEDIA_PHYS_ADDRESS]
+               else "no IP address, ARP table not available")
+        add(True, "Connected hosts",
+            f"MAC addresses on {sum(p.mac_count > 0 for p in ports)} "
+            f"port(s), {arp}")
+    else:
+        add(False, "Connected hosts",
+            "Q-BRIDGE-MIB forwarding table not available")
+    if tables[PETH_PSE_PORT_DETECTION_STATUS]:
+        poe_ports = sum(bool(p.poe_status) for p in ports)
+        details = [f"status and class on {poe_ports} port(s)"]
+        if monitor.poe_budget_w is not None:
+            details.append(f"budget {monitor.poe_budget_w} W")
+        if any(p.poe_mw is not None for p in ports):
+            details.append("power, voltage and current per port")
+        add(True, "PoE", ", ".join(details))
+    else:
+        add(False, "PoE", "POWER-ETHERNET-MIB not available")
+    add(monitor.cpu_percent is not None, "CPU usage",
+        f"{monitor.cpu_percent}%" if monitor.cpu_percent is not None
+        else "only available on Cisco small business switches")
+    add(monitor.uptime_seconds is not None, "Uptime",
+        format_uptime(monitor.uptime_seconds)
+        if monitor.uptime_seconds is not None else "sysUpTime not available")
+    object_id = monitor.snmp.get(SYS_OBJECT_ID).get(SYS_OBJECT_ID, "")
+    if object_id.lstrip(".").startswith(CISCO_ENTERPRISE_PREFIX):
+        add(True, "Discovery", "mDNS, if it announces its web interface")
+    elif ubiquiti_reply(monitor.host):
+        add(True, "Discovery", "Ubiquiti discovery protocol")
+    else:
+        add(False, "Discovery", "give its address on the command line")
+    return rows
+
+
+def print_features(make_monitor, hosts):
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    answers = {True: ("yes", "\033[32m"), False: ("no", "\033[31m")}
+    failed = False
+    for n, host in enumerate(hosts):
+        if n:
+            print()
+        monitor = make_monitor(host)
+        try:
+            rows = feature_report(monitor)
+            descr = monitor.snmp.get(SYS_DESCR).get(SYS_DESCR, "")
+        except SnmpError as e:
+            print(f"{host}: {e}")
+            failed = True
+            continue
+        name = monitor.sys_name or host
+        print(f"{name} ({host})" if name != host else host)
+        if descr:
+            print(descr)
+        for supported, feature, detail in rows:
+            answer, escape = answers[supported]
+            answer = f"{answer:3}"
+            if color:
+                answer = f"{escape}{answer}\033[0m"
+            print(f"  {answer}  {feature:17}  {detail}")
+    return not failed
+
+
+CONFIG_SECTION = "defaults"
+
+
+def config_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "switchtop", "switchtop.conf")
+
+
+def config_value(section, key, action):
+    if action.nargs == 0:
+        return section.getboolean(key)
+    if action.nargs == "*":
+        return section[key].split()
+    if action.type:
+        return action.type(section[key])
+    return section[key]
+
+
+# SNMP settings, valid in all sections, and their Credentials field
+SNMP_SETTINGS = {
+    "snmp-version": "version",
+    "community": "community",
+    "user": "user",
+    "auth-protocol": "auth_protocol",
+    "auth-password": "auth_password",
+    "priv-protocol": "priv_protocol",
+    "priv-password": "priv_password",
+}
+# Settings of the configuration file only: no command line option, as the
+# arguments of a process are visible to all users
+PASSWORD_SETTINGS = ("auth-password", "priv-password")
+GROUP_SETTINGS = ("hosts",)
+
+
+class ConfigReader:
+    def __init__(self, source, settings):
+        self.source = source
+        self.settings = settings
+
+    def error(self, message):
+        sys.exit(f"switchtop: {self.source}: {message}")
+
+    def value(self, section, key):
+        """Parse the value of key in section, an option name or password."""
+        if key in PASSWORD_SETTINGS:
+            return section[key]
+        action = self.settings[key]
+        try:
+            value = config_value(section, key, action)
+        except ValueError:
+            self.error(f"invalid value for '{key}': {section[key]}")
+        if action.choices and value not in action.choices:
+            choices = ", ".join(action.choices)
+            self.error(f"invalid value for '{key}': {value} "
+                       f"(choose from {choices})")
+        return value
+
+    def check_permissions(self, config):
+        """Refuse passwords in a file that other users can read."""
+        if not any(key in PASSWORD_SETTINGS
+                   for name in config.sections() for key in config[name]):
+            return
+        try:
+            mode = os.stat(self.source).st_mode
+        except OSError:
+            return
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            self.error("contains passwords but is accessible by other "
+                       f"users, run: chmod 600 {self.source}")
+
+
+def read_config(path, settings):
+    """Read the configuration file.
+
+    Return the defaults of the options set in its [defaults] section, the
+    settings of each switch, from the sections named after a switch, and
+    the settings of each group of switches, from the sections with hosts.
+    """
+    config = configparser.ConfigParser(interpolation=None)
+    try:
+        if path:
+            with open(path, encoding="utf-8") as f:
+                config.read_file(f)
+            source = path
+        else:
+            source = config_path()
+            config.read(source, encoding="utf-8")
+    except (OSError, configparser.Error) as e:
+        sys.exit(f"switchtop: cannot read the configuration: {e}")
+    reader = ConfigReader(source, settings)
+    reader.check_permissions(config)
+
+    switches = {}
+    groups = {}
+    for name in config.sections():
+        if name == CONFIG_SECTION:
+            continue
+        section = config[name]
+        if "hosts" in section:
+            kind, table = "group", groups
+            values = {"hosts": section["hosts"].split()}
+            if not values["hosts"]:
+                reader.error(f"[{name}]: no hosts")
+        else:
+            kind, table = "switch", switches
+            values = {}
+        for key in section:
+            if key in values:
+                continue
+            if key not in SNMP_SETTINGS:
+                reader.error(f"[{name}]: unknown {kind} setting '{key}'")
+            values[key] = reader.value(section, key)
+        table[name.lower()] = values
+
+    defaults = {}
+    if not config.has_section(CONFIG_SECTION):
+        return defaults, switches, groups
+    section = config[CONFIG_SECTION]
+    for key in section:
+        if key in PASSWORD_SETTINGS:
+            defaults[SNMP_SETTINGS[key]] = section[key]
+            continue
+        if key not in settings:
+            reader.error(f"unknown setting '{key}'")
+        defaults[settings[key].dest] = reader.value(section, key)
+    return defaults, switches, groups
+
+
+def expand_groups(hosts, groups):
+    """Replace the group names in hosts by the hosts of these groups."""
+    expanded = []
+    for host in hosts:
+        group = groups.get(host.lower())
+        for member in group["hosts"] if group else [host]:
+            if member not in expanded:
+                expanded.append(member)
+    return expanded
+
+
+class SwitchSettings:
+    """SNMP version and credentials of each switch.
+
+    A switch is matched against the configuration sections by the host
+    name or address it was given or discovered with, or by its discovered
+    name, then by address, the section names being resolved on first use.
+    Each setting is taken from the section of the switch, else from the
+    first group of the switch setting it, else from the defaults.
+    """
+
+    def __init__(self, switches, groups, defaults):
+        self.defaults = defaults
+        self.switches = list(switches.items())
+        self.groups = [(host.lower(), {key: value
+                                       for key, value in group.items()
+                                       if key in SNMP_SETTINGS})
+                       for group in groups.values()
+                       for host in group["hosts"]]
+        self.addresses = {}
+        self.lock = threading.Lock()
+
+    def _address(self, name):
+        with self.lock:
+            if name not in self.addresses:
+                self.addresses[name] = resolve_address(name)
+            return self.addresses[name]
+
+    def _matches(self, sections, host, name):
+        names = {key.lower() for key in (host, name) if key}
+        found = [values for section, values in sections if section in names]
+        if found or not sections:
+            return found
+        address = resolve_address(host)
+        return [values for section, values in sections
+                if self._address(section) == address]
+
+    def get(self, host, name=""):
+        matches = (self._matches(self.switches, host, name)[:1]
+                   + self._matches(self.groups, host, name))
+        fields = {}
+        for values in matches:
+            for key, value in values.items():
+                fields.setdefault(SNMP_SETTINGS[key], value)
+        return replace(self.defaults, **fields)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Show per-port bandwidth of switches, like top.",
+        epilog="Defaults can be changed in the [defaults] section of "
+               f"{config_path()}, using the long option names as keys, "
+               "e.g. 'community = private' or 'bytes = yes'. The SNMP "
+               "settings of a switch can be set in a section named after "
+               "it, e.g. [sw-core] or [192.168.1.2]. A section with a "
+               "'hosts' key defines a group of switches, monitored when "
+               "its name is given as host. SNMPv3 passwords can only be "
+               "set in the configuration file, with the 'auth-password' "
+               "and 'priv-password' keys.")
+    settings = {}
+
+    def setting(key, *names, **kwargs):
+        settings[key] = parser.add_argument(*names, **kwargs)
+
+    setting("hosts", "hosts", nargs="*", metavar="host",
+            help="switch IP address or host name, or name of a group "
+                 "of switches in the configuration file")
+    parser.add_argument("-C", "--config", metavar="FILE",
+                        help=f"configuration file (default: {config_path()})")
+    setting("discover", "-D", "--discover",
+            action=argparse.BooleanOptionalAction, default=False,
+            help="also monitor the Cisco switches announced over mDNS "
+                 "(needs avahi) and the Ubiquiti devices answering SNMP "
+                 "(default when no host is given)")
+    setting("snmp-version", "-v", "--snmp-version", choices=SNMP_VERSIONS,
+            default="2c", help="SNMP version (default: %(default)s)")
+    setting("community", "-c", "--community", default="public",
+            help="SNMP community, for SNMPv1 and v2c (default: "
+                 "%(default)s)")
+    setting("user", "-u", "--user", default="",
+            help="SNMPv3 user")
+    setting("auth-protocol", "--auth-protocol", type=str.upper,
+            choices=SNMP_AUTH_PROTOCOLS, default="SHA",
+            help="SNMPv3 authentication protocol (default: %(default)s)")
+    setting("priv-protocol", "--priv-protocol", type=str.upper,
+            choices=SNMP_PRIV_PROTOCOLS, default="AES",
+            help="SNMPv3 privacy protocol (default: %(default)s)")
+    setting("interval", "-i", "--interval", type=float, default=2.0,
+            help="refresh interval in seconds (default: %(default)g)")
+    setting("timeout", "-t", "--timeout", type=float, default=2.0,
+            help="SNMP timeout in seconds (default: %(default)g)")
+    setting("all", "-a", "--all", action=argparse.BooleanOptionalAction,
+            default=False,
+            help="show all interfaces, not only physical ports and LAGs")
+    setting("bytes", "-B", "--bytes", action=argparse.BooleanOptionalAction,
+            default=False,
+            help="show rates in bytes/s instead of bits/s")
+    setting("view", "-V", "--view", choices=list(VIEWS), default="traffic",
+            help="initial view (default: %(default)s)")
+    setting("dns", "--dns", action=argparse.BooleanOptionalAction,
+            default=True, help="resolve IP addresses to host names")
+    parser.add_argument("-N", dest="dns", action="store_false",
+                        help="same as --no-dns")
+    parser.add_argument("-b", "--batch", action="store_true",
+                        help="print to stdout instead of an interactive "
+                             "screen")
+    setting("count", "-n", "--count", type=int, default=1,
+            help="number of iterations in batch mode (default: %(default)s)")
+    parser.add_argument("-F", "--features", action="store_true",
+                        help="list the features available on the given "
+                             "switches and exit")
+    parser.set_defaults(auth_password="", priv_password="")
+
+    preparser = argparse.ArgumentParser(add_help=False)
+    preparser.add_argument("-C", "--config")
+    path = preparser.parse_known_args()[0].config
+    defaults, switches, groups = read_config(path, settings)
+    parser.set_defaults(**defaults)
+
+    args = parser.parse_args()
+    args.hosts = expand_groups(args.hosts, groups)
+    credentials = Credentials(**{field: getattr(args, dest)
+                                 for field, dest in (
+                                     ("version", "snmp_version"),
+                                     ("community", "community"),
+                                     ("user", "user"),
+                                     ("auth_protocol", "auth_protocol"),
+                                     ("auth_password", "auth_password"),
+                                     ("priv_protocol", "priv_protocol"),
+                                     ("priv_password", "priv_password"))})
+    args.switch_settings = SwitchSettings(switches, groups, credentials)
+    if args.features and not args.hosts:
+        parser.error("--features needs at least one host")
+    if not args.hosts:
+        args.discover = True
+    return args
+
+
+def start_discovery(args):
+    if not args.discover:
+        return None
+    known = {resolve_address(host) for host in args.hosts}
+    return Discovery(args.switch_settings, known)
+
+
+def exit_on_signal(signum, frame):
+    sys.exit(128 + signum)
+
+
+def main():
+    # Exit cleanly, removing the SNMPv3 configurations
+    signal.signal(signal.SIGTERM, exit_on_signal)
+    signal.signal(signal.SIGHUP, exit_on_signal)
+    try:
+        run(parse_args())
+    finally:
+        SNMP_CONFIGS.remove()
+
+
+def run(args):
+    resolver = Resolver(args.dns)
+
+    def make_monitor(host, name="", physical_ports=None):
+        credentials = args.switch_settings.get(host, name)
+        snmp = Snmp(host, credentials, args.timeout)
+        return Monitor(snmp, resolver, host, name, physical_ports)
+
+    if args.features:
+        sys.exit(0 if print_features(make_monitor, args.hosts) else 1)
+
+    discovery = start_discovery(args)
+    switches = SwitchSet(make_monitor, args.hosts, discovery)
+    view = View(interval=args.interval, show_all=args.all,
+                bytes_mode=args.bytes, mode=args.view)
+    try:
+        if args.batch:
+            if discovery:
+                discovery.wait_until_quiet(DISCOVERY_QUIET_SECONDS,
+                                           DISCOVERY_TIMEOUT_SECONDS)
+                switches.add_discovered()
+                if discovery.error:
+                    print("switchtop: mDNS discovery failed: "
+                          f"{discovery.error}",
+                          file=sys.stderr)
+            if not switches.monitors:
+                sys.exit("switchtop: no switch found")
+            run_batch(switches.monitors, view, args.count)
+        else:
+            curses.wrapper(
+                lambda stdscr: Screen(stdscr, switches, view).loop())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if discovery:
+            discovery.stop()
+
+
+if __name__ == "__main__":
+    main()

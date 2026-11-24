@@ -1,0 +1,259 @@
+.TH SWITCHTOP.CONF 5 2026-11-25 "switchtop" "File Formats"
+.SH NAME
+switchtop.conf \- switchtop configuration file
+.SH SYNOPSIS
+.I ~/.config/switchtop/switchtop.conf
+.SH DESCRIPTION
+The configuration file of
+.BR switchtop (1)
+sets default option values, groups of switches, and the SNMP version
+and credentials of each switch.
+It is read from
+.IR $XDG_CONFIG_HOME/switchtop/switchtop.conf ,
+or
+.I ~/.config/switchtop/switchtop.conf
+when
+.B XDG_CONFIG_HOME
+is not set, or from the file given with
+.BR \-C .
+The default file is optional; a file given with
+.B \-C
+must exist.
+.PP
+The file is made of sections, each starting with a
+.BI [ name ]
+header and followed by
+.IB key " = " value
+lines.
+.IB key " : " value
+is accepted too.
+Lines starting with
+.B #
+or
+.B ;
+are comments.
+Keys are case-insensitive.
+A value can be continued on indented lines.
+.PP
+Unknown keys and invalid values are errors.
+.SH DEFAULTS SECTION
+The
+.B [defaults]
+section sets the default value of command line options.
+The keys are the long option names, without the leading dashes.
+Options given on the command line take precedence.
+.TP
+.BI hosts " = " "host ..."
+Switches or groups to monitor when no host is given on the command line,
+separated by spaces.
+.TP
+.BI discover " = " boolean
+Also monitor the discovered switches
+.RB ( \-\-discover ).
+Discovery is always enabled when no host is given.
+.TP
+.BI interval " = " seconds
+Refresh interval
+.RB ( \-\-interval ).
+The default is 2.
+.TP
+.BI timeout " = " seconds
+SNMP timeout
+.RB ( \-\-timeout ).
+The default is 2.
+.TP
+.BI all " = " boolean
+Show all interfaces, not only physical ports and LAGs
+.RB ( \-\-all ).
+.TP
+.BI bytes " = " boolean
+Show rates in bytes/s instead of bits/s
+.RB ( \-\-bytes ).
+.TP
+.BI view " = " view
+Initial view:
+.BR traffic ", " packets " or " poe
+.RB ( \-\-view ).
+.TP
+.BI dns " = " boolean
+Resolve IP addresses to host names
+.RB ( \-\-dns ).
+The default is
+.BR yes .
+.TP
+.BI count " = " number
+Number of samples printed in batch mode
+.RB ( \-\-count ).
+The default is 1.
+.PP
+The SNMP settings described below can also be set in
+.BR [defaults] ,
+for the switches that do not set them in their own section or group.
+.PP
+Booleans accept
+.BR yes / no ,
+.BR true / false ,
+.BR on / off
+and
+.BR 1 / 0 .
+The boolean options can be overridden on the command line with their
+.B \-\-no\-
+form, e.g.
+.BR \-\-no\-bytes .
+.SH GROUP SECTIONS
+A section with a
+.B hosts
+key defines a group of switches, named after the section.
+When the name of a group is given as host, on the command line or in
+.BR [defaults] ,
+the switches of the group are monitored.
+Groups can be mixed with other hosts and groups.
+Group names are case-insensitive.
+A group hides a switch with the same host name: that switch can still be
+given by its IP address or by its fully qualified domain name.
+.TP
+.BI hosts " = " "host ..."
+IP addresses or host names of the switches of the group, separated by
+spaces.
+A group cannot contain other groups.
+.PP
+A group section can also hold SNMP settings, used for its switches.
+.SH SWITCH SECTIONS
+Any other section holds the SNMP settings of one switch.
+It is named after the switch: the host name or IP address it is given
+with, the name it is discovered with, or its IP address.
+Section names are case-insensitive.
+.SH SNMP SETTINGS
+These settings can be set in
+.BR [defaults] ,
+in group sections and in switch sections.
+Each setting of a switch is taken from its own section, else from the
+first group in the file that contains the switch and sets it, else from
+the command line or
+.BR [defaults] .
+.TP
+.BI snmp-version " = " version
+SNMP version:
+.BR 1 ,
+.B 2c
+or
+.B 3
+.RB ( \-\-snmp\-version ).
+The default is
+.BR 2c .
+.TP
+.BI community " = " community
+SNMP community, for SNMPv1 and v2c
+.RB ( \-\-community ).
+The default is
+.BR public .
+.TP
+.BI user " = " user
+SNMPv3 user
+.RB ( \-\-user ).
+It is required for SNMPv3.
+.TP
+.BI auth-password " = " password
+SNMPv3 authentication password.
+.TP
+.BI auth-protocol " = " protocol
+SNMPv3 authentication protocol:
+.BR MD5 ,
+.BR SHA ,
+.BR SHA-224 ,
+.BR SHA-256 ,
+.B SHA-384
+or
+.B SHA-512
+.RB ( \-\-auth\-protocol ).
+The default is
+.BR SHA .
+.TP
+.BI priv-password " = " password
+SNMPv3 privacy (encryption) password.
+It needs an authentication password.
+.TP
+.BI priv-protocol " = " protocol
+SNMPv3 privacy protocol:
+.BR DES ,
+.BR AES ,
+.B AES-192
+or
+.B AES-256
+.RB ( \-\-priv\-protocol ).
+The default is
+.BR AES .
+.PP
+The SNMPv3 security level follows from the passwords that are set:
+.B authPriv
+with both passwords,
+.B authNoPriv
+with an authentication password only, and
+.B noAuthNoPriv
+without password.
+The passwords are taken as is, up to the end of the line, without the
+surrounding spaces.
+.SH SECURITY
+The SNMPv3 passwords can only be set in the configuration file, as the
+arguments of a process are visible to all the users of the system.
+For the same reason, they are not passed to the net-snmp tools as
+arguments, but in a
+.I snmp.conf
+file only readable by the user, written to a temporary directory in
+.B $XDG_RUNTIME_DIR
+(or
+.B $TMPDIR
+or
+.I /tmp
+when it is not set) and removed on exit.
+.PP
+A configuration file holding passwords must not be accessible by other
+users:
+.B switchtop
+refuses it otherwise.
+.PP
+The SNMPv1 and v2c communities are passed as arguments to the net-snmp
+tools.
+.SH EXAMPLES
+.EX
+[defaults]
+# monitored when no host is given on the command line
+hosts = 192.168.1.2 sw-core
+# also monitor discovered switches
+discover = yes
+community = private
+snmp-version = 2c
+interval = 5
+timeout = 3
+all = no
+bytes = yes
+view = traffic
+dns = no
+count = 1
+
+[sw-core]
+community = s3cret
+
+[192.168.1.20]
+community = other
+
+# monitored with "switchtop lan0", using SNMPv3
+[lan0]
+hosts = sw-floor1 sw-floor2 192.168.0.10
+snmp-version = 3
+user = monitor
+auth-protocol = SHA-256
+auth-password = my auth password
+priv-password = my priv password
+
+[lan1]
+hosts = sw-lab 192.168.1.10
+community = lan1-secret
+.EE
+.SH FILES
+.TP
+.I ~/.config/switchtop/switchtop.conf
+Default location of the configuration file.
+.SH SEE ALSO
+.BR switchtop (1),
+.BR snmp.conf (5)

@@ -1,0 +1,279 @@
+.TH SWITCHTOP 1 2026-11-25 "switchtop" "User Commands"
+.SH NAME
+switchtop \- top-like per-port bandwidth monitor for SNMP-enabled switches
+.SH SYNOPSIS
+.B switchtop
+.RI [ options ]
+.RI [ host ...]
+.SH DESCRIPTION
+.B switchtop
+polls one or more switches over SNMP and shows, for every port, its link
+state, speed and live RX/TX rates.
+It also has views for packet counters (unicast, multicast, broadcast,
+errors, discards) and PoE (status, class, power, voltage, current).
+Each port is labelled with its alias and with what is connected to it:
+the LLDP neighbor, or the host name, IP address or MAC address learned
+from the forwarding and ARP tables.
+.PP
+Each
+.I host
+is the IP address or host name of a switch, or the name of a group of
+switches defined in the configuration file, which stands for all the
+switches of the group.
+A group hides a switch with the same host name: give that switch by its
+IP address or by its fully qualified domain name instead.
+When no host is given, on the command line or in the configuration file,
+switches are discovered automatically: Cisco switches announced over mDNS
+(this needs
+.BR avahi-browse (1)),
+and Ubiquiti devices answering the UniFi discovery protocol (UDP port
+10001) that have SNMP enabled.
+.PP
+Ubiquiti gateways report every interface (bridges, VLANs, Wi-Fi radios,
+\&...) as an Ethernet port.
+When such a device lists its front ports in its discovery reply, only
+those ports are shown, along with its active Wi-Fi interfaces (one per
+SSID and radio), described by band: the agent does not report their SSID.
+UniFi access points only show their Ethernet ports and their Wi-Fi SSIDs,
+described by SSID and band.
+Use
+.B \-a
+to see all interfaces.
+.PP
+The traffic and packet views rely on standard MIBs and should work with
+any SNMP-enabled switch.
+CPU usage and per-port PoE power, voltage and current use Cisco small
+business MIBs.
+.SH OPTIONS
+Default values of most options can be changed in the configuration file,
+see
+.BR switchtop.conf (5).
+Options given on the command line take precedence.
+.TP
+.BR \-C ", " \-\-config =\fIFILE\fR
+Read the configuration from
+.I FILE
+instead of
+.IR ~/.config/switchtop/switchtop.conf .
+.TP
+.BR \-D ", " \-\-discover ", " \-\-no\-discover
+Also monitor the discovered Cisco and Ubiquiti switches.
+This is the default when no host is given.
+.TP
+.BR \-v ", " \-\-snmp\-version =\fIVERSION\fR
+SNMP version:
+.BR 1 ,
+.B 2c
+or
+.BR 3 .
+The default is
+.BR 2c .
+.TP
+.BR \-c ", " \-\-community =\fICOMMUNITY\fR
+SNMP community, for SNMPv1 and v2c.
+The default is
+.BR public .
+.TP
+.BR \-u ", " \-\-user =\fIUSER\fR
+SNMPv3 user.
+.TP
+.BR \-\-auth\-protocol =\fIPROTOCOL\fR
+SNMPv3 authentication protocol:
+.BR MD5 ,
+.BR SHA ,
+.BR SHA-224 ,
+.BR SHA-256 ,
+.B SHA-384
+or
+.BR SHA-512 .
+The default is
+.BR SHA .
+.TP
+.BR \-\-priv\-protocol =\fIPROTOCOL\fR
+SNMPv3 privacy protocol:
+.BR DES ,
+.BR AES ,
+.B AES-192
+or
+.BR AES-256 .
+The default is
+.BR AES .
+.PP
+The SNMP settings given on the command line apply to the switches that
+do not set them in the configuration file.
+The SNMPv3 passwords can only be set in the configuration file, see
+.BR switchtop.conf (5).
+.TP
+.BR \-i ", " \-\-interval =\fISECONDS\fR
+Refresh interval in seconds.
+The default is 2.
+.TP
+.BR \-t ", " \-\-timeout =\fISECONDS\fR
+SNMP timeout in seconds.
+The default is 2.
+.TP
+.BR \-a ", " \-\-all ", " \-\-no\-all
+Show all interfaces, not only physical ports and LAGs.
+.TP
+.BR \-B ", " \-\-bytes ", " \-\-no\-bytes
+Show rates in bytes/s instead of bits/s.
+.TP
+.BR \-V ", " \-\-view =\fIVIEW\fR
+Initial view:
+.BR traffic " (the default), " packets " or " poe .
+.TP
+.BR \-N ", " \-\-no\-dns ", " \-\-dns
+Do not resolve IP addresses to host names.
+By default, they are resolved.
+.TP
+.BR \-b ", " \-\-batch
+Print samples to standard output instead of showing an interactive
+screen.
+When switches are discovered, wait for the discovery to settle first.
+.TP
+.BR \-n ", " \-\-count =\fICOUNT\fR
+Number of samples printed in batch mode.
+The default is 1.
+.TP
+.BR \-F ", " \-\-features
+List the features available on the given switches (traffic, packets,
+PoE, CPU usage, LLDP neighbors, hosts, ...) and exit.
+At least one host must be given.
+.TP
+.BR \-h ", " \-\-help
+Show a help message and exit.
+.SH VIEWS
+.TP
+.B traffic
+Link state, speed, RX and TX rates, and what is connected to each port.
+.TP
+.B packets
+Unicast, multicast and broadcast packet rates, errors and discards, in
+each direction.
+.TP
+.B poe
+PoE status, class, power, voltage and current of each port.
+.SH INTERACTIVE KEYS
+.TP
+.B v
+Cycle views: traffic, packets, PoE.
+.TP
+.B s
+Cycle sort order: port, RX, TX, total.
+.TP
+.B d
+Hide or show the ports that are down.
+.TP
+.B b
+Toggle bits/s and bytes/s.
+.TP
+.BR + " / " \-
+Increase or decrease the refresh interval by one second.
+The interval cannot go below one second.
+.TP
+.BR Up " / " Down
+Scroll one line.
+.TP
+.BR "Page Up" " / " "Page Down"
+Scroll one page.
+.TP
+.BR q ", " Q
+Quit.
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+Directory of the default configuration file,
+.IR $XDG_CONFIG_HOME/switchtop/switchtop.conf .
+Defaults to
+.IR ~/.config .
+.TP
+.B XDG_RUNTIME_DIR
+Directory of the temporary net-snmp configuration holding the SNMPv3
+credentials, removed on exit.
+Defaults to
+.B TMPDIR
+or
+.IR /tmp .
+.TP
+.B NO_COLOR
+When set, the output of
+.B \-\-features
+is not colored.
+.SH FILES
+.TP
+.I ~/.config/switchtop/switchtop.conf
+Default configuration file, see
+.BR switchtop.conf (5).
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+An error occurred: the configuration file is invalid, or holds passwords
+but is accessible by other users, no switch was found in batch mode, or,
+with
+.BR \-\-features ,
+a switch could not be queried.
+.TP
+.B 2
+Invalid command line.
+.SH EXAMPLES
+Discover switches automatically:
+.PP
+.RS
+.B switchtop
+.RE
+.PP
+Monitor two switches:
+.PP
+.RS
+.B switchtop 192.168.1.2 sw-core
+.RE
+.PP
+Monitor a switch and the discovered ones:
+.PP
+.RS
+.B switchtop \-D 192.168.1.2
+.RE
+.PP
+Use another community and start in the PoE view:
+.PP
+.RS
+.B switchtop \-c private \-V poe sw-core
+.RE
+.PP
+Print three samples to standard output:
+.PP
+.RS
+.B switchtop \-b \-n 3 sw-core
+.RE
+.PP
+List what switchtop can show for a switch:
+.PP
+.RS
+.B switchtop \-F sw-core
+.RE
+.PP
+Monitor the switches of the
+.B lan0
+group of the configuration file:
+.PP
+.RS
+.B switchtop lan0
+.RE
+.SH NOTES
+SNMP (v1, v2c or v3) must be enabled on the switch, with a read
+community or user.
+.B switchtop
+uses the net-snmp command line tools
+.RB ( snmpget (1),
+.BR snmpwalk (1),
+.BR snmpbulkwalk (1)),
+and
+.BR ping (8)
+to explain SNMP timeouts.
+.SH SEE ALSO
+.BR switchtop.conf (5),
+.BR snmpwalk (1),
+.BR avahi-browse (1)

@@ -1,0 +1,154 @@
+NAME		:= switchtop
+VERSION		?= 1.0.0
+RELEASE		?= 1
+DESCRIPTION	:= top-like per-port bandwidth monitor for SNMP-enabled switches
+MAINTAINER	?= $(shell git config user.name 2>/dev/null || echo "Unknown") <$(shell git config user.email 2>/dev/null || echo "unknown@localhost")>
+LICENSE		?= GPL-2.0-or-later
+
+PREFIX		?= /usr
+DESTDIR		?=
+BINDIR		:= $(PREFIX)/bin
+MANDIR		:= $(PREFIX)/share/man
+
+BUILDDIR	:= build
+DISTDIR		:= dist
+
+MANPAGES	:= man/$(NAME).1 man/$(NAME).conf.5
+
+# Arch package
+ARCH_DIR	:= $(BUILDDIR)/arch
+ARCH_DEPENDS	:= 'python' 'net-snmp' 'iputils'
+ARCH_OPTDEPENDS	:= 'avahi: mDNS discovery of switches'
+
+# Debian/Ubuntu package
+DEB_ARCH	:= all
+DEB_DEPENDS	:= python3, snmp, iputils-ping
+DEB_RECOMMENDS	:= avahi-utils
+DEB_DIR		:= $(BUILDDIR)/deb
+DEB_ROOT	:= $(DEB_DIR)/root
+DEB_FILE	:= $(DISTDIR)/$(NAME)_$(VERSION)-$(RELEASE)_$(DEB_ARCH).deb
+
+# Screenshot of the interactive screen, captured from a detached tmux session
+SCREENSHOT	?= docs/screenshot.png
+SCREENSHOT_ARGS	?=
+SCREENSHOT_COLS	?= 118
+SCREENSHOT_ROWS	?= 15
+SCREENSHOT_WAIT	?= 10
+SCREENSHOT_FONT	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono')
+SCREENSHOT_BOLD	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono:bold')
+TMUX_SHOT	:= tmux -L $(NAME)-screenshot -f /dev/null
+
+TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
+		   --mtime=@$(shell stat -c %Y $(NAME)) --format=gnu
+
+.PHONY: all install uninstall arch deb packages screenshot clean
+
+all: packages
+
+install:
+	install -Dm755 $(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
+	install -Dm644 man/$(NAME).1 $(DESTDIR)$(MANDIR)/man1/$(NAME).1
+	install -Dm644 man/$(NAME).conf.5 \
+		$(DESTDIR)$(MANDIR)/man5/$(NAME).conf.5
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
+	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
+	rm -f $(DESTDIR)$(MANDIR)/man5/$(NAME).conf.5
+
+packages: arch deb
+
+# ---------------------------------------------------------------------------
+# Arch Linux (.pkg.tar.zst) via makepkg
+# ---------------------------------------------------------------------------
+arch: $(NAME) $(MANPAGES)
+	rm -rf $(ARCH_DIR)
+	mkdir -p $(ARCH_DIR) $(DISTDIR)
+	cp $(NAME) $(MANPAGES) $(ARCH_DIR)/
+	{ \
+	echo "# Maintainer: $(MAINTAINER)"; \
+	echo "pkgname=$(NAME)"; \
+	echo "pkgver=$(VERSION)"; \
+	echo "pkgrel=$(RELEASE)"; \
+	echo "pkgdesc='$(DESCRIPTION)'"; \
+	echo "arch=('any')"; \
+	echo "license=('$(LICENSE)')"; \
+	echo "depends=($(ARCH_DEPENDS))"; \
+	echo "optdepends=($(ARCH_OPTDEPENDS))"; \
+	echo "source=('$(NAME)' '$(NAME).1' '$(NAME).conf.5')"; \
+	echo "sha256sums=('SKIP' 'SKIP' 'SKIP')"; \
+	echo ""; \
+	echo "package() {"; \
+	echo "	install -Dm755 \"\$$srcdir/$(NAME)\" \"\$$pkgdir/usr/bin/$(NAME)\""; \
+	echo "	install -Dm644 \"\$$srcdir/$(NAME).1\" \"\$$pkgdir/usr/share/man/man1/$(NAME).1\""; \
+	echo "	install -Dm644 \"\$$srcdir/$(NAME).conf.5\" \"\$$pkgdir/usr/share/man/man5/$(NAME).conf.5\""; \
+	echo "}"; \
+	} > $(ARCH_DIR)/PKGBUILD
+	cd $(ARCH_DIR) && PKGDEST=$(CURDIR)/$(DISTDIR) makepkg -f --nodeps
+
+# ---------------------------------------------------------------------------
+# Debian/Ubuntu (.deb), built with ar + tar (no dpkg-deb/fakeroot needed)
+# ---------------------------------------------------------------------------
+deb: $(DEB_FILE)
+
+$(DEB_FILE): $(NAME) $(MANPAGES) Makefile
+	rm -rf $(DEB_DIR)
+	mkdir -p $(DEB_ROOT)/DEBIAN $(DISTDIR)
+	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEB_ROOT) PREFIX=/usr
+	gzip -9n $(DEB_ROOT)/usr/share/man/man1/$(NAME).1 \
+		$(DEB_ROOT)/usr/share/man/man5/$(NAME).conf.5
+	{ \
+	echo "Package: $(NAME)"; \
+	echo "Version: $(VERSION)-$(RELEASE)"; \
+	echo "Architecture: $(DEB_ARCH)"; \
+	echo "Maintainer: $(MAINTAINER)"; \
+	echo "Installed-Size: $$(du -sk $(DEB_ROOT)/usr | cut -f1)"; \
+	echo "Depends: $(DEB_DEPENDS)"; \
+	echo "Recommends: $(DEB_RECOMMENDS)"; \
+	echo "Section: net"; \
+	echo "Priority: optional"; \
+	echo "Description: $(DESCRIPTION)"; \
+	} > $(DEB_ROOT)/DEBIAN/control
+	mkdir -p $(DEB_ROOT)/usr/share/doc/$(NAME)
+	{ \
+	echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"; \
+	echo "Upstream-Name: $(NAME)"; \
+	echo ""; \
+	echo "Files: *"; \
+	echo "Copyright: $(MAINTAINER)"; \
+	echo "License: $(LICENSE)"; \
+	echo " This program is free software; you can redistribute it and/or modify"; \
+	echo " it under the terms of the GNU General Public License as published by"; \
+	echo " the Free Software Foundation; either version 2 of the License, or"; \
+	echo " (at your option) any later version."; \
+	echo " ."; \
+	echo " On Debian systems, the full text of the GNU General Public License"; \
+	echo " version 2 can be found in /usr/share/common-licenses/GPL-2."; \
+	} > $(DEB_ROOT)/usr/share/doc/$(NAME)/copyright
+	chmod 644 $(DEB_ROOT)/usr/share/doc/$(NAME)/copyright
+	cd $(DEB_ROOT) && find usr -type f -exec md5sum {} + > DEBIAN/md5sums
+	echo "2.0" > $(DEB_DIR)/debian-binary
+	tar $(TAR_OPTS) -C $(DEB_ROOT)/DEBIAN -czf $(DEB_DIR)/control.tar.gz ./control ./md5sums
+	tar $(TAR_OPTS) -C $(DEB_ROOT) -czf $(DEB_DIR)/data.tar.gz ./usr
+	rm -f $@
+	ar rc $@ $(DEB_DIR)/debian-binary $(DEB_DIR)/control.tar.gz $(DEB_DIR)/data.tar.gz
+
+# ---------------------------------------------------------------------------
+# README screenshot (needs tmux, python-pillow and a monospace font).
+# Without SCREENSHOT_ARGS, switches are discovered automatically, e.g.:
+#   make screenshot SCREENSHOT_ARGS="-V poe 192.168.1.2"
+# ---------------------------------------------------------------------------
+screenshot: $(NAME) tools/ansi2png.py
+	mkdir -p $(BUILDDIR) $(dir $(SCREENSHOT))
+	$(TMUX_SHOT) kill-server 2>/dev/null || true
+	$(TMUX_SHOT) new-session -d -x $(SCREENSHOT_COLS) -y $(SCREENSHOT_ROWS) \
+		-e TERM=xterm-256color './$(NAME) $(SCREENSHOT_ARGS)'
+	sleep $(SCREENSHOT_WAIT)
+	$(TMUX_SHOT) capture-pane -e -p > $(BUILDDIR)/screenshot.ansi; \
+		status=$$?; $(TMUX_SHOT) kill-server; exit $$status
+	python3 tools/ansi2png.py --cols $(SCREENSHOT_COLS) --title $(NAME) \
+		--font '$(SCREENSHOT_FONT)' --bold-font '$(SCREENSHOT_BOLD)' \
+		$(BUILDDIR)/screenshot.ansi $(SCREENSHOT)
+
+clean:
+	rm -rf $(BUILDDIR) $(DISTDIR)
