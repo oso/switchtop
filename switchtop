@@ -88,6 +88,9 @@ POE_DETECTION_STATUS = {1: "disabled", 2: "search", 3: "on", 4: "fault",
 POE_DELIVERING_POWER = 3
 SNMP_GET_BATCH_SIZE = 40
 SNMP_BULK_REPETITIONS = 50
+# Some agents (e.g. FS switches) drop the responses that do not fit in one
+# packet instead of answering tooBig: walks then time out.
+SNMP_BULK_REPETITIONS_FALLBACK = 10
 SNMP_VERSIONS = ["1", "2c", "3"]
 SNMP_AUTH_PROTOCOLS = ["MD5", "SHA", "SHA-224", "SHA-256", "SHA-384",
                        "SHA-512"]
@@ -107,6 +110,8 @@ COUNTERS = {
     "tx_discards": ("1.3.6.1.2.1.2.2.1.19", 32),
     "tx_errors": ("1.3.6.1.2.1.2.2.1.20", 32),
 }
+
+PORT_WIDTH = 8
 
 SORT_MODES = ["port", "rx", "tx", "total"]
 
@@ -225,8 +230,8 @@ class Snmp:
         self.credentials = credentials
         self.error = credentials.check()
         self.env = None
-        self.walk_cmd = (["snmpwalk"] if credentials.version == "1" else
-                         ["snmpbulkwalk", f"-Cr{SNMP_BULK_REPETITIONS}"])
+        self.repetitions = (None if credentials.version == "1"
+                            else SNMP_BULK_REPETITIONS)
         self.options = ["-v", credentials.version]
         if credentials.version != "3":
             self.options += ["-c", credentials.community]
@@ -250,10 +255,30 @@ class Snmp:
             outputs.append(out)
         return outputs
 
+    def _walk_commands(self, columns):
+        walk = (["snmpwalk"] if self.repetitions is None else
+                ["snmpbulkwalk", f"-Cr{self.repetitions}"])
+        return [[*walk, *self.options, col] for col in columns]
+
     def walk(self, *columns):
-        commands = [[*self.walk_cmd, *self.options, col] for col in columns]
+        try:
+            outputs = self._run(self._walk_commands(columns))
+        except SnmpError as e:
+            repetitions = self.repetitions
+            if (repetitions is None
+                    or repetitions <= SNMP_BULK_REPETITIONS_FALLBACK
+                    or not str(e).startswith("Timeout")):
+                raise
+            # Keep the fallback for the next walks only if it helped, not
+            # if the switch is just unreachable.
+            self.repetitions = SNMP_BULK_REPETITIONS_FALLBACK
+            try:
+                outputs = self._run(self._walk_commands(columns))
+            except SnmpError:
+                self.repetitions = repetitions
+                raise
         return {col: parse_column(col, out)
-                for col, out in zip(columns, self._run(commands))}
+                for col, out in zip(columns, outputs)}
 
     def walk_by_ifindex(self, *columns):
         return {col: {index[0]: value for index, value in values.items()}
@@ -409,6 +434,21 @@ def poe_ifindexes(keys, ports):
              if number == index and (unit is None or port_unit == unit)),
             None)
     return {key: i for key, i in ifindexes.items() if i is not None}
+
+
+def short_port_name(name):
+    """Abbreviate an interface name too long for the port column.
+
+    As Cisco IOS does, only the first two letters of the interface type
+    are kept: "GigaEthernet0/10" becomes "Gi0/10", "TenGigabitEthernet1/0/1"
+    becomes "Te1/0/1".
+    """
+    if len(name) <= PORT_WIDTH:
+        return name
+    match = re.fullmatch(r"([A-Za-z][A-Za-z-]+)\s*(\d.*)", name)
+    if not match:
+        return name
+    return match[1][:2] + match[2]
 
 
 def utilization(bps, speed_mbps):
@@ -818,14 +858,16 @@ def format_uptime(seconds):
 
 
 def traffic_cells(port, view):
-    return [port.name, port.description, "up" if port.up else "down",
+    return [short_port_name(port.name), port.description,
+            "up" if port.up else "down",
             format_speed(port.speed_mbps) if port.up else "-",
             format_rate(port.rx_bps, view.bytes_mode),
             format_rate(port.tx_bps, view.bytes_mode)]
 
 
 def packet_cells(port, view):
-    return [port.name, port.description, "up" if port.up else "down",
+    return [short_port_name(port.name), port.description,
+            "up" if port.up else "down",
             *(format_count(port.rates.get(name))
               for name in ("rx_ucast", "rx_mcast", "rx_bcast",
                            "tx_ucast", "tx_mcast", "tx_bcast")),
@@ -834,19 +876,20 @@ def packet_cells(port, view):
 
 
 def poe_cells(port, view):
-    return [port.name, port.description, "up" if port.up else "down",
+    return [short_port_name(port.name), port.description,
+            "up" if port.up else "down",
             port.poe_status or "-", port.poe_class or "-",
             format_milli(port.poe_mw, "W"), format_milli(port.poe_mv, "V"),
             "-" if port.poe_ma is None else f"{port.poe_ma} mA"]
 
 
-TRAFFIC_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
+TRAFFIC_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
                    ("SPEED", 6, ">"), ("RX", 12, ">"), ("TX", 12, ">")]
-PACKET_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4, "<"),
+PACKET_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4, "<"),
                   ("RX UC", 7, ">"), ("RX MC", 7, ">"), ("RX BC", 7, ">"),
                   ("TX UC", 7, ">"), ("TX MC", 7, ">"), ("TX BC", 7, ">"),
                   ("ERR", 6, ">"), ("DROP", 6, ">")]
-POE_COLUMNS = [("PORT", 8, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
+POE_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
                ("POE", 8, "<"), ("CLASS", 5, ">"), ("POWER", 8, ">"),
                ("VOLTAGE", 8, ">"), ("CURRENT", 8, ">")]
 ALERT_COLUMNS = ("ERR", "DROP")
