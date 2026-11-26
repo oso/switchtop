@@ -155,10 +155,12 @@ or in `[defaults]`, are used for the other switches:
 
 A section with a `hosts` key defines a group of switches. Giving its name
 as host monitors all of them, e.g. `switchtop lan0`; groups can be mixed
-with other hosts and groups, also in `[defaults]`. A group hides a
-switch with the same host name: give that switch by its IP address or by
-its fully qualified domain name instead. The SNMP settings of a group are
-used for its switches that do not set them in their own section:
+with other hosts and groups, also in `[defaults]`. A group can contain
+other groups, and a group of a single switch is an alias of that switch.
+A group hides a switch with the same host name: give that switch by its
+IP address or by its fully qualified domain name instead. The SNMP
+settings of a group are used for its switches that do not set them in
+their own section, the innermost group first:
 
     [lan0]
     hosts =
@@ -173,8 +175,13 @@ used for its switches that do not set them in their own section:
     priv-password = my priv password
 
     [lan1]
-    hosts = sw-lab 192.168.1.10
+    hosts = sw-lab 192.168.1.10 lab-router
     community = lan1-secret
+
+    # an alias, also in lan1, with its own community
+    [lab-router]
+    hosts = router.lab.example.com
+    community = router-secret
 
 SNMPv3 passwords can only be set in the configuration file, which must
 then not be accessible by other users (`chmod 600`). They are given to the

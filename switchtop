@@ -1851,6 +1851,7 @@ def read_config(path, settings):
                 reader.error(f"[{name}]: unknown {kind} setting '{key}'")
             values[key] = reader.value(section, key)
         table[name.lower()] = values
+    flatten_groups(groups, reader.error)
 
     defaults = {}
     if not config.has_section(CONFIG_SECTION):
@@ -1864,6 +1865,36 @@ def read_config(path, settings):
             reader.error(f"unknown setting '{key}'")
         defaults[settings[key].dest] = reader.value(section, key)
     return defaults, switches, groups
+
+
+def flatten_groups(groups, error):
+    """Replace the groups contained in groups by their hosts.
+
+    Set the members of each group: its hosts, with their depth, 0 for the
+    hosts given in the group itself, 1 for the hosts of a group it
+    contains, and so on.
+    """
+    def members(name, path):
+        if name in path:
+            error("group loop: " + " -> ".join(path + [name]))
+        found = []
+        for host in groups[name]["hosts"]:
+            if host.lower() in groups:
+                found += [(member, depth + 1) for member, depth
+                          in members(host.lower(), path + [name])]
+            else:
+                found.append((host, 0))
+        return found
+
+    flat = {}
+    for name in groups:
+        flat[name] = []
+        for member, depth in members(name, []):
+            if member not in (m for m, _ in flat[name]):
+                flat[name].append((member, depth))
+    for name, group in groups.items():
+        group["members"] = flat[name]
+        group["hosts"] = [member for member, _ in flat[name]]
 
 
 def expand_groups(hosts, groups):
@@ -1884,17 +1915,21 @@ class SwitchSettings:
     name or address it was given or discovered with, or by its discovered
     name, then by address, the section names being resolved on first use.
     Each setting is taken from the section of the switch, else from the
-    first group of the switch setting it, else from the defaults.
+    first group of the switch setting it, else from the defaults. The
+    groups directly containing the switch come first, then the groups
+    containing these groups, and so on, each level in file order.
     """
 
     def __init__(self, switches, groups, defaults):
         self.defaults = defaults
         self.switches = list(switches.items())
-        self.groups = [(host.lower(), {key: value
-                                       for key, value in group.items()
-                                       if key in SNMP_SETTINGS})
-                       for group in groups.values()
-                       for host in group["hosts"]]
+        members = [(depth, host.lower(), {key: value
+                                          for key, value in group.items()
+                                          if key in SNMP_SETTINGS})
+                   for group in groups.values()
+                   for host, depth in group["members"]]
+        members.sort(key=lambda member: member[0])
+        self.groups = [(host, values) for _, host, values in members]
         self.addresses = {}
         self.lock = threading.Lock()
 
