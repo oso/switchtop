@@ -161,7 +161,11 @@ its fully qualified domain name instead. The SNMP settings of a group are
 used for its switches that do not set them in their own section:
 
     [lan0]
-    hosts = sw-floor1 sw-floor2 192.168.0.10
+    hosts =
+        sw-floor1
+        sw-floor2
+        # the switch of the server room
+        192.168.0.10
     snmp-version = 3
     user = monitor
     auth-protocol = SHA-256

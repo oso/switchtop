@@ -45,7 +45,7 @@ Options given on the command line take precedence.
 .TP
 .BI hosts " = " "host ..."
 Switches or groups to monitor when no host is given on the command line,
-separated by spaces.
+separated by spaces or newlines.
 .TP
 .BI discover " = " boolean
 Also monitor the discovered switches
@@ -114,7 +114,8 @@ given by its IP address or by its fully qualified domain name.
 .TP
 .BI hosts " = " "host ..."
 IP addresses or host names of the switches of the group, separated by
-spaces.
+spaces or newlines.
+A long list can be continued on indented lines, as any value.
 A group cannot contain other groups.
 .PP
 A group section can also hold SNMP settings, used for its switches.
@@ -239,7 +240,11 @@ community = other
 
 # monitored with "switchtop lan0", using SNMPv3
 [lan0]
-hosts = sw-floor1 sw-floor2 192.168.0.10
+hosts =
+    sw-floor1
+    sw-floor2
+    # the switch of the server room
+    192.168.0.10
 snmp-version = 3
 user = monitor
 auth-protocol = SHA-256
