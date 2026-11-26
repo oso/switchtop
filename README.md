@@ -12,9 +12,11 @@ alias and with what is connected to it: the LLDP neighbor, or the host
 name / IP / MAC address learned from the forwarding and ARP tables.
 
 When no switch is given on the command line, switches are discovered
-automatically: Cisco switches announced over mDNS, and Ubiquiti devices
-answering the UniFi discovery protocol (UDP port 10001) that have SNMP
-enabled.
+automatically: Cisco switches announced over mDNS, Ubiquiti devices
+answering the UniFi discovery protocol (UDP port 10001) and MikroTik
+devices answering the MikroTik neighbor discovery protocol (MNDP, UDP
+port 5678) that have SNMP enabled. Ubiquiti and MikroTik devices answer
+with a broadcast, so they are only discovered on the local network.
 
 Ubiquiti gateways run a Linux SNMP agent that reports every interface
 (bridges, VLANs, Wi-Fi radios, ...) as an Ethernet port. When such a
@@ -39,7 +41,7 @@ switches, which do not report the PoE class and budget.
 | Cisco CBS350-8FP-E-2G           | 3.2.1.1              | Everything works: traffic, packets, PoE, CPU, LLDP neighbors, hosts, mDNS discovery. |
 | TP-Link TL-SG3424 (JetStream)   | 1.0.3 Build 20150714 | Traffic, packets, aliases and hosts. No CPU usage or LLDP neighbors over SNMP, no PoE on this model. Not discovered automatically: give its address. |
 | FS S3150-8T2FP                  | Version 92876        | Traffic, packets, aliases, hosts, PoE status, class and budget. No CPU usage, LLDP neighbors or per-port PoE power over SNMP. Not discovered automatically: give its address. |
-| MikroTik CRS328-24P-4S+         | RouterOS 7.21.4      | Traffic, packets, aliases, LLDP neighbors, hosts, CPU, PoE status, consumption, power, voltage and current. No PoE class or budget over SNMP. RouterOS reports ports linked to a device that is not powered over Ethernet as short-circuited (`short`). Not discovered automatically: give its address. |
+| MikroTik CRS328-24P-4S+         | RouterOS 7.21.4      | Traffic, packets, aliases, LLDP neighbors, hosts, CPU, PoE status, consumption, power, voltage and current. No PoE class or budget over SNMP. RouterOS reports ports linked to a device that is not powered over Ethernet as short-circuited (`short`). Discovered with MNDP on the networks where neighbor discovery is enabled. |
 | Ubiquiti UniFi Dream Router     | 6.0.17               | Traffic and packets on the front ports (`eth0`-`eth4`) and on each SSID (by band only), discovered automatically. No LLDP neighbors, hosts, PoE or CPU usage over SNMP. The uptime shown is the SNMP agent's. |
 | Ubiquiti U6-Mesh                | 8.8.14               | Traffic and packets on `eth0` and on each SSID, discovered automatically. No LLDP neighbors, hosts or CPU usage over SNMP. Counters are only updated every 3 seconds, so rates change at that pace. |
 
@@ -96,7 +98,7 @@ Options:
 | Option                 | Description                                            |
 |------------------------|--------------------------------------------------------|
 | `-C`, `--config`       | configuration file (default: `~/.config/switchtop/switchtop.conf`) |
-| `-D`, `--discover`     | also monitor discovered Cisco and Ubiquiti switches (default when no host is given) |
+| `-D`, `--discover`     | also monitor discovered Cisco, Ubiquiti and MikroTik switches (default when no host is given) |
 | `-v`, `--snmp-version` | SNMP version, `1`, `2c` or `3` (default: `2c`)         |
 | `-c`, `--community`    | SNMP community, for SNMPv1 and v2c (default: `public`) |
 | `-u`, `--user`         | SNMPv3 user                                            |

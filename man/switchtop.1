@@ -26,8 +26,11 @@ When no host is given, on the command line or in the configuration file,
 switches are discovered automatically: Cisco switches announced over mDNS
 (this needs
 .BR avahi-browse (1)),
-and Ubiquiti devices answering the UniFi discovery protocol (UDP port
-10001) that have SNMP enabled.
+Ubiquiti devices answering the UniFi discovery protocol (UDP port 10001)
+and MikroTik devices answering the MikroTik neighbor discovery protocol
+(MNDP, UDP port 5678) that have SNMP enabled.
+Ubiquiti and MikroTik devices answer with a broadcast, so they are only
+discovered on the local network.
 .PP
 Ubiquiti gateways report every interface (bridges, VLANs, Wi-Fi radios,
 \&...) as an Ethernet port.
@@ -60,7 +63,7 @@ instead of
 .IR ~/.config/switchtop/switchtop.conf .
 .TP
 .BR \-D ", " \-\-discover ", " \-\-no\-discover
-Also monitor the discovered Cisco and Ubiquiti switches.
+Also monitor the discovered Cisco, Ubiquiti and MikroTik switches.
 This is the default when no host is given.
 .TP
 .BR \-v ", " \-\-snmp\-version =\fIVERSION\fR

@@ -81,11 +81,17 @@ DISCOVERY_SNMP_TIMEOUT = 1
 UBNT_DISCOVERY_PORT = 10001
 UBNT_DISCOVERY_ADDRESSES = ("255.255.255.255", "233.89.188.1")
 UBNT_DISCOVERY_PROBE = b"\x01\x00\x00\x00"
-UBNT_DISCOVERY_INTERVAL = 30
-UBNT_DISCOVERY_FIRST_WAIT = 2
+DISCOVERY_PROBE_INTERVAL = 30
+DISCOVERY_FIRST_WAIT = 2
 UBNT_PROBE_TIMEOUT = 0.5
 UBNT_TLV_HOSTNAME = 0x0b
 UBNT_TLV_PORT = 0x32
+# MikroTik neighbor discovery protocol (MNDP): devices answer a request
+# with a broadcast, sent to the MNDP port, which must be listened on.
+MNDP_PORT = 5678
+MNDP_PROBE = b"\x00\x00\x00\x00"
+MNDP_TLV_IDENTITY = 5
+MNDP_TLV_IPV4_ADDRESS = 17
 UNIFI_VAP_PREFIX = "wifi"
 UNIFI_RADIO_BANDS = {"ng": "2.4 GHz", "na": "5 GHz", "6e": "6 GHz"}
 # Wi-Fi VAPs of the MediaTek drivers, as on the UniFi Dream Router: raN on
@@ -1258,7 +1264,7 @@ class Screen:
 
 
 class Discovery:
-    """Find switches announced over mDNS or the Ubiquiti protocol."""
+    """Find switches announced over mDNS, the Ubiquiti or MikroTik protocol."""
 
     def __init__(self, switch_settings, skip):
         self.switch_settings = switch_settings
@@ -1278,9 +1284,11 @@ class Discovery:
             self.error = "avahi-browse not found, install avahi"
         else:
             threading.Thread(target=self._read_mdns, daemon=True).start()
-        with self.lock:
-            self.pending_checks += 1
-        threading.Thread(target=self._probe_ubiquiti, daemon=True).start()
+        self._start_probe(udp_socket, UBNT_DISCOVERY_ADDRESSES,
+                          UBNT_DISCOVERY_PORT, UBNT_DISCOVERY_PROBE,
+                          parse_ubiquiti_candidate)
+        self._start_probe(mndp_socket, ("255.255.255.255",), MNDP_PORT,
+                          MNDP_PROBE, parse_mndp_candidate)
 
     def _read_mdns(self):
         for line in self.process.stdout:
@@ -1297,10 +1305,27 @@ class Discovery:
             self.error = (self.process.stderr.read().strip()
                           or "avahi-browse failed")
 
-    def _probe_ubiquiti(self):
-        first_round_end = time.monotonic() + UBNT_DISCOVERY_FIRST_WAIT
+    def _start_probe(self, open_socket, destinations, port, probe, parse):
+        with self.lock:
+            self.pending_checks += 1
+        threading.Thread(target=self._probe,
+                         args=(open_socket, destinations, port, probe, parse),
+                         daemon=True).start()
+
+    def _probe(self, open_socket, destinations, port, probe, parse):
+        """Send probes periodically and check the devices replying.
+
+        parse returns the address and name of the device sending a reply,
+        or None if the packet is not one.
+        """
+        first_round_end = time.monotonic() + DISCOVERY_FIRST_WAIT
         next_probe = 0.0
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock = open_socket()
+        except OSError:
+            self._check_done()
+            return
+        with sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.settimeout(0.5)
             while not self.stopped.is_set():
@@ -1309,21 +1334,20 @@ class Discovery:
                     first_round_end = None
                     self._check_done()
                 if now >= next_probe:
-                    next_probe = now + UBNT_DISCOVERY_INTERVAL
-                    for address in UBNT_DISCOVERY_ADDRESSES:
+                    next_probe = now + DISCOVERY_PROBE_INTERVAL
+                    for destination in destinations:
                         try:
-                            sock.sendto(UBNT_DISCOVERY_PROBE,
-                                        (address, UBNT_DISCOVERY_PORT))
+                            sock.sendto(probe, (destination, port))
                         except OSError:
                             pass
                 try:
-                    packet, (address, _) = sock.recvfrom(4096)
+                    packet, (source, _) = sock.recvfrom(4096)
                 except OSError:
                     continue
-                reply = parse_ubiquiti_reply(packet)
+                reply = parse(packet, source)
                 if reply is not None:
                     self.last_activity = time.monotonic()
-                    self._candidate(address, reply[0], answers_snmp, None)
+                    self._candidate(*reply, answers_snmp, None)
 
     def _candidate(self, address, name, check, ports):
         with self.lock:
@@ -1402,6 +1426,71 @@ def parse_ubiquiti_reply(packet):
                 pass
         offset += 3 + length
     return name, tuple(ports)
+
+
+def parse_ubiquiti_candidate(packet, source):
+    reply = parse_ubiquiti_reply(packet)
+    return None if reply is None else (source, reply[0])
+
+
+def udp_socket():
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+
+def mndp_socket():
+    """Return a socket receiving the MNDP replies, broadcast to its port.
+
+    Other programs, like Winbox, may listen on that port too.
+    """
+    sock = udp_socket()
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.bind(("", MNDP_PORT))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def parse_mndp_reply(packet):
+    """Return the identity and IPv4 address of a MikroTik MNDP reply.
+
+    A reply is a 4-byte header (2 reserved bytes and a sequence number)
+    followed by type-length-value fields with a 2-byte type and a 2-byte
+    length. The requests, including ours, are a bare header. Return None
+    if the packet is not a reply.
+    """
+    identity = address = None
+    offset = 4
+    while offset + 4 <= len(packet):
+        kind = int.from_bytes(packet[offset:offset + 2], "big")
+        length = int.from_bytes(packet[offset + 2:offset + 4], "big")
+        value = packet[offset + 4:offset + 4 + length]
+        if len(value) < length:
+            return None
+        if kind == MNDP_TLV_IDENTITY:
+            identity = value.decode(errors="replace")
+        elif kind == MNDP_TLV_IPV4_ADDRESS and length == 4:
+            address = socket.inet_ntoa(value)
+        offset += 4 + length
+    if identity is None:
+        return None
+    return identity, address
+
+
+def parse_mndp_candidate(packet, source):
+    """Return the address and identity of the device sending an MNDP reply.
+
+    The address announced is preferred: the reply may come from another
+    address of the device, or be relayed.
+    """
+    reply = parse_mndp_reply(packet)
+    if reply is None:
+        return None
+    identity, address = reply
+    return address or source, identity
 
 
 def mediatek_vaps(data):
@@ -1613,6 +1702,9 @@ def feature_report(monitor):
         add(True, "Discovery", "mDNS, if it announces its web interface")
     elif ubiquiti_reply(monitor.host):
         add(True, "Discovery", "Ubiquiti discovery protocol")
+    elif monitor.is_vendor(MIKROTIK_ENTERPRISE):
+        add(True, "Discovery", "MikroTik neighbor discovery, from the "
+                               "networks it is enabled on")
     else:
         add(False, "Discovery", "give its address on the command line")
     return rows
@@ -1856,8 +1948,8 @@ def parse_args():
     setting("discover", "-D", "--discover",
             action=argparse.BooleanOptionalAction, default=False,
             help="also monitor the Cisco switches announced over mDNS "
-                 "(needs avahi) and the Ubiquiti devices answering SNMP "
-                 "(default when no host is given)")
+                 "(needs avahi) and the Ubiquiti and MikroTik devices "
+                 "answering SNMP (default when no host is given)")
     setting("snmp-version", "-v", "--snmp-version", choices=SNMP_VERSIONS,
             default="2c", help="SNMP version (default: %(default)s)")
     setting("community", "-c", "--community", default="public",
