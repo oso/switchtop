@@ -42,8 +42,11 @@ to see all interfaces.
 .PP
 The traffic and packet views rely on standard MIBs and should work with
 any SNMP-enabled switch.
-CPU usage and per-port PoE power, voltage and current use Cisco small
-business MIBs.
+CPU usage comes from the Cisco small business MIB, else from
+HOST-RESOURCES-MIB.
+Per-port PoE power, voltage and current use the Cisco small business MIB,
+or the MikroTik one on RouterOS switches, which do not report the PoE
+class and budget.
 .SH OPTIONS
 Default values of most options can be changed in the configuration file,
 see
