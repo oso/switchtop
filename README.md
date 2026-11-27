@@ -15,8 +15,9 @@ When no switch is given on the command line, switches are discovered
 automatically: Cisco switches announced over mDNS, Ubiquiti devices
 answering the UniFi discovery protocol (UDP port 10001) and MikroTik
 devices answering the MikroTik neighbor discovery protocol (MNDP, UDP
-port 5678) that have SNMP enabled. Ubiquiti and MikroTik devices answer
-with a broadcast, so they are only discovered on the local network.
+port 5678) that have SNMP enabled. mDNS discovery uses `avahi-browse` on
+Linux and `dns-sd` on macOS. Ubiquiti and MikroTik devices answer with a
+broadcast, so they are only discovered on the local network.
 
 Ubiquiti gateways run a Linux SNMP agent that reports every interface
 (bridges, VLANs, Wi-Fi radios, ...) as an Ethernet port. When such a
@@ -50,21 +51,28 @@ switches, which do not report the PoE class and budget.
 - Python 3.10 or later (standard library only)
 - net-snmp command line tools (`snmpget`, `snmpwalk`, `snmpbulkwalk`)
 - `ping` (used to explain SNMP timeouts)
-- `avahi-browse`, optional, for mDNS discovery of Cisco switches
+- `avahi-browse`, optional, for mDNS discovery of Cisco switches on
+  Linux (`dns-sd`, used on macOS, comes with the system)
 
 | Distribution    | Packages                                      |
 |-----------------|-----------------------------------------------|
 | Arch Linux      | `python net-snmp iputils avahi`               |
 | Debian / Ubuntu | `python3 snmp iputils-ping avahi-utils`       |
+| macOS (Homebrew)| `python net-snmp`                             |
 
 SNMP (v1, v2c or v3) must be enabled on the switch, with a read community
 or user.
+
+If the macOS firewall is enabled, it blocks the replies of the Ubiquiti
+and MikroTik devices to the discovery probes, unless Python is allowed
+to accept incoming connections: accept the dialog asking for it.
 
 ## Installation
 
 Install directly:
 
     sudo make install                 # installs to /usr/bin/switchtop
+                                      # (/usr/local/bin on macOS)
     make install PREFIX=$HOME/.local  # per-user install
 
 Or build a package:

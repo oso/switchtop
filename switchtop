@@ -6,6 +6,7 @@
 import argparse
 import configparser
 import curses
+import fcntl
 import ipaddress
 import json
 import os
@@ -80,9 +81,14 @@ DISCOVERY_TIMEOUT_SECONDS = 5
 DISCOVERY_SNMP_TIMEOUT = 1
 UBNT_DISCOVERY_PORT = 10001
 UBNT_DISCOVERY_ADDRESSES = ("255.255.255.255", "233.89.188.1")
+# ioctl returning the broadcast address of a network interface, and size of
+# its struct ifreq. The IPv4 address is at the same offset on both systems.
+SIOCGIFBRDADDR = {"linux": (0x8919, 40), "darwin": (0xc0206923, 32)}
+IFREQ_IPV4_ADDRESS = slice(20, 24)
 UBNT_DISCOVERY_PROBE = b"\x01\x00\x00\x00"
 DISCOVERY_PROBE_INTERVAL = 30
 DISCOVERY_FIRST_WAIT = 2
+DNS_SD_RESOLVE_TIMEOUT = 2
 UBNT_PROBE_TIMEOUT = 0.5
 UBNT_TLV_HOSTNAME = 0x0b
 UBNT_TLV_PORT = 0x32
@@ -867,13 +873,19 @@ class Monitor:
 
 
 def is_reachable(host):
+    # On BSD and macOS, the timeout of a reply is in milliseconds: give the
+    # timeout of ping instead. ping then exits with 2 if no reply came.
+    if sys.platform.startswith("linux"):
+        timeout, no_reply = "-W", 1
+    else:
+        timeout, no_reply = "-t", 2
     try:
-        result = subprocess.run(["ping", "-c", "1", "-W", "1", host],
+        result = subprocess.run(["ping", "-c", "1", timeout, "1", host],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=3)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return {0: True, 1: False}.get(result.returncode)
+    return {0: True, no_reply: False}.get(result.returncode)
 
 
 def is_due(refreshed_at, period):
@@ -1276,34 +1288,74 @@ class Discovery:
         self.stopped = threading.Event()
         self.error = ""
         self.process = None
+        if sys.platform == "darwin":
+            command = ["dns-sd", "-Z", "_http._tcp", "local."]
+            read = self._read_dns_sd
+        else:
+            command = ["avahi-browse", "--resolve", "--parsable",
+                       "_http._tcp"]
+            read = self._read_avahi
         try:
             self.process = subprocess.Popen(
-                ["avahi-browse", "--resolve", "--parsable", "_http._tcp"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
         except FileNotFoundError:
-            self.error = "avahi-browse not found, install avahi"
+            self.error = f"{command[0]} not found, install avahi"
         else:
-            threading.Thread(target=self._read_mdns, daemon=True).start()
+            threading.Thread(target=read, daemon=True).start()
         self._start_probe(udp_socket, UBNT_DISCOVERY_ADDRESSES,
                           UBNT_DISCOVERY_PORT, UBNT_DISCOVERY_PROBE,
                           parse_ubiquiti_candidate)
         self._start_probe(mndp_socket, ("255.255.255.255",), MNDP_PORT,
                           MNDP_PROBE, parse_mndp_candidate)
 
-    def _read_mdns(self):
+    def _mdns_lines(self):
         for line in self.process.stdout:
             self.last_activity = time.monotonic()
+            yield line
+        if self.process.wait() > 0:
+            self.error = (self.process.stderr.read().strip()
+                          or f"{self.process.args[0]} failed")
+
+    def _read_avahi(self):
+        for line in self._mdns_lines():
             fields = line.rstrip("\n").split(";")
             if len(fields) <= 7 or fields[0] != "=" or fields[2] != "IPv4":
                 continue
-            address, name = fields[7], fields[6]
-            if CISCO_SB_WEB_LOGIN_PATH in line:
-                self._candidate(address, name, None, ())
-            else:
-                self._candidate(address, name, is_cisco_switch, ())
-        if self.process.wait() > 0:
-            self.error = (self.process.stderr.read().strip()
-                          or "avahi-browse failed")
+            self._web_server(fields[7], fields[6], line)
+
+    def _read_dns_sd(self):
+        """Read the web servers printed by dns-sd as a zone file.
+
+        The SRV record of a server, giving its host name, is followed by its
+        TXT record: the host name is resolved then, by mDNS too.
+        """
+        hosts = {}
+        for line in self._mdns_lines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[1] == "SRV":
+                hosts[fields[0]] = fields[5].rstrip(".")
+            elif (len(fields) >= 2 and fields[1] == "TXT"
+                  and fields[0] in hosts):
+                with self.lock:
+                    self.pending_checks += 1
+                threading.Thread(target=self._resolve,
+                                 args=(hosts.pop(fields[0]), line),
+                                 daemon=True).start()
+
+    def _resolve(self, host, text):
+        try:
+            address = dns_sd_address(host, DNS_SD_RESOLVE_TIMEOUT)
+            if address:
+                self._web_server(address, host, text)
+        finally:
+            self._check_done()
+
+    def _web_server(self, address, name, text):
+        """Check a web server announced over mDNS, unless it tells it is a
+        Cisco switch by the path of its login page."""
+        check = None if CISCO_SB_WEB_LOGIN_PATH in text else is_cisco_switch
+        self._candidate(address, name, check, ())
 
     def _start_probe(self, open_socket, destinations, port, probe, parse):
         with self.lock:
@@ -1335,7 +1387,10 @@ class Discovery:
                     self._check_done()
                 if now >= next_probe:
                     next_probe = now + DISCOVERY_PROBE_INTERVAL
-                    for destination in destinations:
+                    # 255.255.255.255 is only sent on the interface of
+                    # the default route.
+                    for destination in (*destinations,
+                                        *broadcast_addresses()):
                         try:
                             sock.sendto(probe, (destination, port))
                         except OSError:
@@ -1398,6 +1453,37 @@ class Discovery:
             self.process.terminate()
 
 
+def dns_sd_address(host, timeout):
+    """Return the IPv4 address of a host name, resolved by dns-sd.
+
+    The system resolver may not resolve mDNS names for programs without
+    access to the local network on macOS, unlike the mDNS responder.
+    Return None if the host name is not resolved in time.
+    """
+    try:
+        process = subprocess.Popen(["dns-sd", "-G", "v4", host],
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return None
+    timer = threading.Timer(timeout, process.terminate)
+    timer.start()
+    try:
+        # Timestamp, Add, flags, interface, host name, address and TTL
+        for line in process.stdout:
+            fields = line.split()
+            if len(fields) == 7 and fields[1] == "Add":
+                try:
+                    return str(ipaddress.IPv4Address(fields[5]))
+                except ValueError:
+                    continue
+    finally:
+        timer.cancel()
+        process.terminate()
+        process.wait()
+    return None
+
+
 def parse_ubiquiti_reply(packet):
     """Return the host name and port names of a Ubiquiti discovery reply.
 
@@ -1431,6 +1517,26 @@ def parse_ubiquiti_reply(packet):
 def parse_ubiquiti_candidate(packet, source):
     reply = parse_ubiquiti_reply(packet)
     return None if reply is None else (source, reply[0])
+
+
+def broadcast_addresses():
+    """Return the IPv4 broadcast addresses of the network interfaces."""
+    if sys.platform not in SIOCGIFBRDADDR:
+        return []
+    request, size = SIOCGIFBRDADDR[sys.platform]
+    addresses = set()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for _, name in socket.if_nameindex():
+            ifreq = name.encode()[:15].ljust(size, b"\0")
+            try:
+                ifreq = fcntl.ioctl(sock.fileno(), request, ifreq)
+            except OSError:
+                # No IPv4 address
+                continue
+            address = ipaddress.IPv4Address(ifreq[IFREQ_IPV4_ADDRESS])
+            if not address.is_unspecified and not address.is_loopback:
+                addresses.add(str(address))
+    return sorted(addresses)
 
 
 def udp_socket():
@@ -1537,7 +1643,8 @@ def ubiquiti_reply(host):
         address = socket.gethostbyname(host)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            for destination in UBNT_DISCOVERY_ADDRESSES:
+            for destination in (*UBNT_DISCOVERY_ADDRESSES,
+                                *broadcast_addresses()):
                 sock.sendto(UBNT_DISCOVERY_PROBE,
                             (destination, UBNT_DISCOVERY_PORT))
             while (remaining := deadline - time.monotonic()) > 0:
@@ -1983,8 +2090,8 @@ def parse_args():
     setting("discover", "-D", "--discover",
             action=argparse.BooleanOptionalAction, default=False,
             help="also monitor the Cisco switches announced over mDNS "
-                 "(needs avahi) and the Ubiquiti and MikroTik devices "
-                 "answering SNMP (default when no host is given)")
+                 "(needs avahi on Linux) and the Ubiquiti and MikroTik "
+                 "devices answering SNMP (default when no host is given)")
     setting("snmp-version", "-v", "--snmp-version", choices=SNMP_VERSIONS,
             default="2c", help="SNMP version (default: %(default)s)")
     setting("community", "-c", "--community", default="public",

@@ -5,7 +5,11 @@ DESCRIPTION	:= top-like per-port bandwidth monitor for SNMP-enabled switches
 MAINTAINER	?= $(shell git config user.name 2>/dev/null || echo "Unknown") <$(shell git config user.email 2>/dev/null || echo "unknown@localhost")>
 LICENSE		?= GPL-2.0-or-later
 
+ifeq ($(shell uname -s),Darwin)
+PREFIX		?= /usr/local
+else
 PREFIX		?= /usr
+endif
 DESTDIR		?=
 BINDIR		:= $(PREFIX)/bin
 MANDIR		:= $(PREFIX)/share/man
@@ -39,16 +43,21 @@ SCREENSHOT_BOLD	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono:bold')
 TMUX_SHOT	:= tmux -L $(NAME)-screenshot -f /dev/null
 
 TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
-		   --mtime=@$(shell stat -c %Y $(NAME)) --format=gnu
+		   --mtime=@$(shell stat -c %Y $(NAME) 2>/dev/null \
+				|| stat -f %m $(NAME)) \
+		   --format=gnu
 
 .PHONY: all install uninstall arch deb packages screenshot clean
 
 all: packages
 
+# No install -D, which BSD and macOS do not have
 install:
-	install -Dm755 $(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
-	install -Dm644 man/$(NAME).1 $(DESTDIR)$(MANDIR)/man1/$(NAME).1
-	install -Dm644 man/$(NAME).conf.5 \
+	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(MANDIR)/man1 \
+		$(DESTDIR)$(MANDIR)/man5
+	install -m755 $(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
+	install -m644 man/$(NAME).1 $(DESTDIR)$(MANDIR)/man1/$(NAME).1
+	install -m644 man/$(NAME).conf.5 \
 		$(DESTDIR)$(MANDIR)/man5/$(NAME).conf.5
 
 uninstall:

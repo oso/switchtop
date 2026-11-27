@@ -23,12 +23,15 @@ switches of the group.
 A group hides a switch with the same host name: give that switch by its
 IP address or by its fully qualified domain name instead.
 When no host is given, on the command line or in the configuration file,
-switches are discovered automatically: Cisco switches announced over mDNS
-(this needs
-.BR avahi-browse (1)),
+switches are discovered automatically: Cisco switches announced over mDNS,
 Ubiquiti devices answering the UniFi discovery protocol (UDP port 10001)
 and MikroTik devices answering the MikroTik neighbor discovery protocol
 (MNDP, UDP port 5678) that have SNMP enabled.
+mDNS discovery uses
+.BR avahi-browse (1)
+on Linux and
+.BR dns-sd (1)
+on macOS.
 Ubiquiti and MikroTik devices answer with a broadcast, so they are only
 discovered on the local network.
 .PP
