@@ -32,6 +32,17 @@ DEB_DIR		:= $(BUILDDIR)/deb
 DEB_ROOT	:= $(DEB_DIR)/root
 DEB_FILE	:= $(DISTDIR)/$(NAME)_$(VERSION)-$(RELEASE)_$(DEB_ARCH).deb
 
+# Source tarball of GIT_REF, also used by the Homebrew formula
+TARBALL		:= $(DISTDIR)/$(NAME)-$(VERSION).tar.gz
+GIT_REF		?= HEAD
+
+# Homebrew formula, to publish in a tap (e.g. a homebrew-tap repository)
+HOMEPAGE	?= https://github.com/oso/$(NAME)
+BREW_URL	?= $(HOMEPAGE)/releases/download/v$(VERSION)/$(notdir $(TARBALL))
+BREW_DESC	:= Top-like per-port bandwidth monitor for SNMP-enabled switches
+BREW_PYTHON	?= python@3.14
+BREW_FORMULA	:= $(DISTDIR)/$(NAME).rb
+
 # Screenshot of the interactive screen, captured from a detached tmux session
 SCREENSHOT	?= docs/screenshot.png
 SCREENSHOT_ARGS	?=
@@ -47,7 +58,8 @@ TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 				|| stat -f %m $(NAME)) \
 		   --format=gnu
 
-.PHONY: all install uninstall arch deb packages screenshot clean
+.PHONY: all install uninstall arch deb packages tarball brew screenshot \
+	clean
 
 all: packages
 
@@ -141,6 +153,30 @@ $(DEB_FILE): $(NAME) $(MANPAGES) Makefile
 	tar $(TAR_OPTS) -C $(DEB_ROOT) -czf $(DEB_DIR)/data.tar.gz ./usr
 	rm -f $@
 	ar rc $@ $(DEB_DIR)/debian-binary $(DEB_DIR)/control.tar.gz $(DEB_DIR)/data.tar.gz
+
+# ---------------------------------------------------------------------------
+# Source tarball of GIT_REF (default: HEAD), e.g. for a GitHub release
+# ---------------------------------------------------------------------------
+tarball:
+	mkdir -p $(DISTDIR)
+	git archive --format=tar --prefix=$(NAME)-$(VERSION)/ $(GIT_REF) \
+		| gzip -9n > $(TARBALL)
+
+# ---------------------------------------------------------------------------
+# Homebrew formula of the tarball, downloaded from BREW_URL (default: the
+# asset of the GitHub release v$(VERSION)), e.g.:
+#   make brew VERSION=1.0.0 GIT_REF=v1.0.0
+# ---------------------------------------------------------------------------
+brew: tarball homebrew/$(NAME).rb.in
+	sha256=`sha256sum $(TARBALL) 2>/dev/null \
+		|| shasum -a 256 $(TARBALL)`; \
+	sed -e 's|@DESCRIPTION@|$(BREW_DESC)|' \
+		-e 's|@HOMEPAGE@|$(HOMEPAGE)|' \
+		-e 's|@URL@|$(BREW_URL)|' \
+		-e "s|@SHA256@|$${sha256%% *}|" \
+		-e 's|@LICENSE@|$(LICENSE)|' \
+		-e 's|@PYTHON@|$(BREW_PYTHON)|' \
+		homebrew/$(NAME).rb.in > $(BREW_FORMULA)
 
 # ---------------------------------------------------------------------------
 # README screenshot (needs tmux, python-pillow and a monospace font).

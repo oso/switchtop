@@ -65,11 +65,16 @@ or user.
 
 If the macOS firewall is enabled, it blocks the replies of the Ubiquiti
 and MikroTik devices to the discovery probes, unless Python is allowed
-to accept incoming connections: accept the dialog asking for it.
+to accept incoming connections: accept the dialog asking for it,
+or see `brew info switchtop`.
 
 ## Installation
 
-Install directly:
+On macOS, install it with [Homebrew](https://brew.sh):
+
+    brew install oso/tap/switchtop
+
+Or install directly:
 
     sudo make install                 # installs to /usr/bin/switchtop
                                       # (/usr/local/bin on macOS)
@@ -86,6 +91,19 @@ Then install it with `sudo pacman -U dist/*.pkg.tar.zst` or
 
 The package version, release and maintainer can be overridden, e.g.
 `make packages VERSION=1.0.0 RELEASE=2`.
+
+### Homebrew formula
+
+The formula is published in the `oso/homebrew-tap` repository, as
+`Formula/switchtop.rb`. To release a version:
+
+    git tag v1.0.0 && git push origin v1.0.0
+    make brew VERSION=1.0.0 GIT_REF=v1.0.0
+
+then attach `dist/switchtop-1.0.0.tar.gz` to the GitHub release `v1.0.0`
+and copy `dist/switchtop.rb` to `Formula/switchtop.rb` in the tap. The
+formula downloads that tarball and checks its SHA-256; `BREW_URL` points
+it elsewhere.
 
 ## Usage
 

@@ -1,0 +1,45 @@
+class Switchtop < Formula
+  include Language::Python::Shebang
+
+  desc "@DESCRIPTION@"
+  homepage "@HOMEPAGE@"
+  url "@URL@"
+  sha256 "@SHA256@"
+  license "@LICENSE@"
+
+  depends_on "net-snmp"
+  depends_on "@PYTHON@"
+
+  def install
+    rewrite_shebang detected_python_shebang, "switchtop"
+    # net-snmp is keg-only: use its tools rather than the older ones of
+    # macOS, which lack the SHA-2 authentication protocols of SNMPv3.
+    libexec.install "switchtop"
+    (bin/"switchtop").write_env_script libexec/"switchtop",
+      PATH: "#{Formula["net-snmp"].opt_bin}:$PATH"
+    man1.install "man/switchtop.1"
+    man5.install "man/switchtop.conf.5"
+  end
+
+  def caveats
+    python = Formula["@PYTHON@"]
+    app = python.opt_frameworks/"Python.framework/Versions" /
+          python.version.major_minor.to_s/"Resources/Python.app"
+    <<~EOS
+      If the macOS firewall is enabled, it blocks the replies of the
+      Ubiquiti and MikroTik devices to the discovery probes, unless Python
+      is allowed to accept incoming connections. Accept the dialog asking
+      for it, or run, again after each upgrade of Python:
+        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add #{app}
+        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp #{app}
+    EOS
+  end
+
+  test do
+    assert_match "usage: switchtop", shell_output("#{bin}/switchtop --help")
+    # Polling a switch, even an unreachable one, needs the net-snmp tools.
+    output = shell_output("#{bin}/switchtop -C /dev/null -b -t 1 192.0.2.1")
+    assert_match "192.0.2.1 - ", output
+    refute_match "No such file or directory", output
+  end
+end
