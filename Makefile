@@ -21,6 +21,7 @@ MANPAGES	:= man/$(NAME).1 man/$(NAME).conf.5
 
 # Arch package
 ARCH_DIR	:= $(BUILDDIR)/arch
+ARCH_FILE	:= $(DISTDIR)/$(NAME)-$(VERSION)-$(RELEASE)-any.pkg.tar.zst
 ARCH_DEPENDS	:= 'python' 'net-snmp' 'iputils'
 ARCH_OPTDEPENDS	:= 'avahi: mDNS discovery of switches'
 
@@ -43,6 +44,11 @@ BREW_DESC	:= Top-like per-port bandwidth monitor for SNMP-enabled switches
 BREW_PYTHON	?= python@3.14
 BREW_FORMULA	:= $(DISTDIR)/$(NAME).rb
 
+# GitHub release v$(VERSION) of HEAD, with the packages as assets
+REMOTE		?= origin
+TAG		:= v$(VERSION)
+RELEASE_FILES	:= $(TARBALL) $(ARCH_FILE) $(DEB_FILE) $(BREW_FORMULA)
+
 # Screenshot of the interactive screen, captured from a detached tmux session
 SCREENSHOT	?= docs/screenshot.png
 SCREENSHOT_ARGS	?=
@@ -58,8 +64,8 @@ TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 				|| stat -f %m $(NAME)) \
 		   --format=gnu
 
-.PHONY: all install uninstall arch deb packages tarball brew screenshot \
-	clean
+.PHONY: all install uninstall arch deb packages tarball brew release \
+	screenshot clean
 
 all: packages
 
@@ -177,6 +183,26 @@ brew: tarball homebrew/$(NAME).rb.in
 		-e 's|@LICENSE@|$(LICENSE)|' \
 		-e 's|@PYTHON@|$(BREW_PYTHON)|' \
 		homebrew/$(NAME).rb.in > $(BREW_FORMULA)
+
+# ---------------------------------------------------------------------------
+# GitHub release (needs gh): tag HEAD as v$(VERSION), build the packages,
+# push the tag and create the release with the packages attached, e.g.:
+#   make release VERSION=1.0.0
+# The packages are built before tagging, so a failed build leaves no tag.
+# ---------------------------------------------------------------------------
+release:
+	@test -z "$$(git status --porcelain)" \
+		|| { echo "release: working tree is not clean" >&2; exit 1; }
+	@! git rev-parse -q --verify refs/tags/$(TAG) >/dev/null \
+		|| { echo "release: tag $(TAG) already exists" >&2; exit 1; }
+	@command -v gh >/dev/null \
+		|| { echo "release: gh is not installed" >&2; exit 1; }
+	rm -f $(RELEASE_FILES)
+	$(MAKE) --no-print-directory arch deb brew GIT_REF=HEAD
+	git tag -a $(TAG) -m "$(NAME) $(VERSION)"
+	git push $(REMOTE) $(TAG)
+	gh release create $(TAG) --verify-tag --title "$(NAME) $(VERSION)" \
+		--generate-notes $(RELEASE_FILES)
 
 # ---------------------------------------------------------------------------
 # README screenshot (needs tmux, python-pillow and a monospace font).

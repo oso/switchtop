@@ -95,13 +95,15 @@ The package version, release and maintainer can be overridden, e.g.
 ### Homebrew formula
 
 The formula is published in the `oso/homebrew-tap` repository, as
-`Formula/switchtop.rb`. To release a version:
+`Formula/switchtop.rb`. To release a version (needs
+[gh](https://cli.github.com)):
 
-    git tag v1.0.0 && git push origin v1.0.0
-    make brew VERSION=1.0.0 GIT_REF=v1.0.0
+    make release VERSION=1.0.0
 
-then attach `dist/switchtop-1.0.0.tar.gz` to the GitHub release `v1.0.0`
-and copy `dist/switchtop.rb` to `Formula/switchtop.rb` in the tap. The
+which tags `HEAD` as `v1.0.0`, builds the packages, pushes the tag and
+creates the GitHub release `v1.0.0` with the source tarball, the Arch and
+Debian packages and the formula attached. Then copy `dist/switchtop.rb` to
+`Formula/switchtop.rb` in the tap. The
 formula downloads that tarball and checks its SHA-256; `BREW_URL` points
 it elsewhere.
 
