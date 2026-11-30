@@ -124,7 +124,28 @@ A group containing another group contains the switches of that group.
 A group of a single switch is an alias of that switch.
 A group cannot contain itself, directly or through other groups.
 .PP
-A group section can also hold SNMP settings, used for its switches.
+A group section can also hold SNMP settings, used for its switches, and
+the other settings of
+.BR [defaults] ,
+except
+.BR hosts .
+These are used when the group is given as host, instead of those of
+.BR [defaults] ;
+the options given on the command line still take precedence.
+The settings of the group come first, then those of the groups it
+contains, level by level.
+When several groups are given, the first one setting an option wins.
+For instance, with
+.PP
+.EX
+[lab]
+hosts = sw-lab1 sw-lab2
+hide-down = yes
+view = poe
+.EE
+.PP
+.B switchtop lab
+starts in the PoE view, hiding the ports that are down.
 .SH SWITCH SECTIONS
 Any other section holds the SNMP settings of one switch.
 It is named after the switch: the host name or IP address it is given

@@ -1954,7 +1954,8 @@ def read_config(path, settings):
         for key in section:
             if key in values:
                 continue
-            if key not in SNMP_SETTINGS:
+            if key not in SNMP_SETTINGS and (kind == "switch"
+                                             or key not in settings):
                 reader.error(f"[{name}]: unknown {kind} setting '{key}'")
             values[key] = reader.value(section, key)
         table[name.lower()] = values
@@ -1993,6 +1994,9 @@ def flatten_groups(groups, error):
                 found.append((host, 0))
         return found
 
+    for group in groups.values():
+        group["groups"] = [host.lower() for host in group["hosts"]
+                           if host.lower() in groups]
     flat = {}
     for name in groups:
         flat[name] = []
@@ -2013,6 +2017,30 @@ def expand_groups(hosts, groups):
             if member not in expanded:
                 expanded.append(member)
     return expanded
+
+
+def group_options(hosts, groups, settings):
+    """Return the defaults of the options set by the groups in hosts.
+
+    The settings of a group come first, then those of the groups it
+    contains, level by level, and the groups given first win.
+    """
+    options = {}
+    seen = set()
+    level = [host.lower() for host in hosts if host.lower() in groups]
+    while level:
+        contained = []
+        for name in level:
+            if name in seen:
+                continue
+            seen.add(name)
+            for key, value in groups[name].items():
+                if (key in settings and key != "hosts"
+                        and key not in SNMP_SETTINGS):
+                    options.setdefault(settings[key].dest, value)
+            contained += groups[name]["groups"]
+        level = contained
+    return options
 
 
 class SwitchSettings:
@@ -2074,9 +2102,9 @@ def parse_args():
                "settings of a switch can be set in a section named after "
                "it, e.g. [sw-core] or [192.168.1.2]. A section with a "
                "'hosts' key defines a group of switches, monitored when "
-               "its name is given as host. SNMPv3 passwords can only be "
-               "set in the configuration file, with the 'auth-password' "
-               "and 'priv-password' keys.")
+               "its name is given as host, with the options it sets. "
+               "SNMPv3 passwords can only be set in the configuration "
+               "file, with the 'auth-password' and 'priv-password' keys.")
     settings = {}
 
     def setting(key, *names, **kwargs):
@@ -2141,6 +2169,10 @@ def parse_args():
     parser.set_defaults(**defaults)
 
     args = parser.parse_args()
+    options = group_options(args.hosts, groups, settings)
+    if options:
+        parser.set_defaults(**options)
+        args = parser.parse_args()
     args.hosts = expand_groups(args.hosts, groups)
     credentials = Credentials(**{field: getattr(args, dest)
                                  for field, dest in (

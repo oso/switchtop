@@ -208,11 +208,21 @@ their own section, the innermost group first:
     [lan1]
     hosts = sw-lab 192.168.1.10 lab-router
     community = lan1-secret
+    # used when lan1 is given as host
+    hide-down = yes
+    view = poe
 
     # an alias, also in lan1, with its own community
     [lab-router]
     hosts = router.lab.example.com
     community = router-secret
+
+A group can also set the other options of `[defaults]`, except `hosts`.
+They are used when the group is given as host, e.g. `switchtop lan1`,
+instead of those of `[defaults]`; the command line still takes
+precedence. The options of a group come first, then those of the groups
+it contains, and when several groups are given, the first one setting an
+option wins.
 
 SNMPv3 passwords can only be set in the configuration file, which must
 then not be accessible by other users (`chmod 600`). They are given to the
