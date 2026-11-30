@@ -2112,6 +2112,9 @@ def parse_args():
     setting("all", "-a", "--all", action=argparse.BooleanOptionalAction,
             default=False,
             help="show all interfaces, not only physical ports and LAGs")
+    setting("hide-down", "-d", "--hide-down",
+            action=argparse.BooleanOptionalAction, default=False,
+            help="hide the ports that are down")
     setting("bytes", "-B", "--bytes", action=argparse.BooleanOptionalAction,
             default=False,
             help="show rates in bytes/s instead of bits/s")
@@ -2191,7 +2194,8 @@ def run(args):
     discovery = start_discovery(args)
     switches = SwitchSet(make_monitor, args.hosts, discovery)
     view = View(interval=args.interval, show_all=args.all,
-                bytes_mode=args.bytes, mode=args.view)
+                hide_down=args.hide_down, bytes_mode=args.bytes,
+                mode=args.view)
     try:
         if args.batch:
             if discovery:

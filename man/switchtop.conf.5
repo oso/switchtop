@@ -66,6 +66,10 @@ The default is 2.
 Show all interfaces, not only physical ports and LAGs
 .RB ( \-\-all ).
 .TP
+.BI hide\-down " = " boolean
+Hide the ports that are down
+.RB ( \-\-hide\-down ).
+.TP
 .BI bytes " = " boolean
 Show rates in bytes/s instead of bits/s
 .RB ( \-\-bytes ).
@@ -231,6 +235,7 @@ snmp-version = 2c
 interval = 5
 timeout = 3
 all = no
+hide-down = yes
 bytes = yes
 view = traffic
 dns = no

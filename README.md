@@ -135,6 +135,7 @@ Options:
 | `-i`, `--interval`     | refresh interval in seconds (default: 2)               |
 | `-t`, `--timeout`      | SNMP timeout in seconds (default: 2)                   |
 | `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
+| `-d`, `--hide-down`    | hide the ports that are down                           |
 | `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
 | `-V`, `--view`         | initial view: `traffic`, `packets` or `poe`            |
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
@@ -142,7 +143,8 @@ Options:
 | `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
 | `-F`, `--features`     | list the features available on the given switches and exit |
 
-The boolean options `--discover`, `--all`, `--bytes` and `--dns` also
+The boolean options `--discover`, `--all`, `--hide-down`, `--bytes` and
+`--dns` also
 have a `--no-` form, to override the configuration file.
 
 ### Configuration file
@@ -162,6 +164,7 @@ given on the command line take precedence:
     interval = 5
     timeout = 3
     all = no
+    hide-down = yes
     bytes = yes
     view = traffic
     dns = no
