@@ -92,21 +92,6 @@ Then install it with `sudo pacman -U dist/*.pkg.tar.zst` or
 The package version, release and maintainer can be overridden, e.g.
 `make packages VERSION=1.0.0 RELEASE=2`.
 
-### Homebrew formula
-
-The formula is published in the `oso/homebrew-tap` repository, as
-`Formula/switchtop.rb`. To release a version (needs
-[gh](https://cli.github.com)):
-
-    make release VERSION=1.0.0
-
-which tags `HEAD` as `v1.0.0`, builds the packages, pushes the tag and
-creates the GitHub release `v1.0.0` with the source tarball, the Arch and
-Debian packages and the formula attached. Then copy `dist/switchtop.rb` to
-`Formula/switchtop.rb` in the tap. The
-formula downloads that tarball and checks its SHA-256; `BREW_URL` points
-it elsewhere.
-
 ## Usage
 
     switchtop [options] [host ...]
