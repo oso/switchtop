@@ -168,6 +168,11 @@ Link state, speed, RX and TX rates, and what is connected to each port.
 .B packets
 Unicast, multicast and broadcast packet rates, errors and discards, in
 each direction.
+With
+.BR c ,
+the packets counted instead of the rates, since the same time as the
+totals (see
+.BR totals ).
 .TP
 .B totals
 Packets, bytes, errors and discards received and transmitted since
@@ -195,12 +200,15 @@ Hide or show the ports that are down.
 .B b
 Toggle bits/s and bytes/s.
 .TP
+.B c
+In the packets view, show the packet rates or the packet counts.
+.TP
 .B t
-In the totals view, show the totals since switchtop started or they were zeroed, or since
+In the totals view, or the packets view showing counts, show them since switchtop started or they were zeroed, or since
 the switch reset its counters.
 .TP
 .B z
-In the totals view, zero the totals.
+In the totals view, or the packets view showing counts, zero them.
 .TP
 .BR + " / " \-
 Increase or decrease the refresh interval by one second.

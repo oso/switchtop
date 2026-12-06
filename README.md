@@ -225,8 +225,9 @@ user and removed on exit, so that they never show in the process list.
 | `s`                   | cycle sort order: port, RX, TX, total         |
 | `d`                   | hide/show ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |
-| `t`                   | in the totals view: totals since switchtop started or zeroed, or since the switch reset its counters |
-| `z`                   | in the totals view: zero the totals           |
+| `c`                   | in the packets view: show rates or counts     |
+| `t`                   | with totals or counts: since switchtop started or zeroed, or since the switch reset its counters |
+| `z`                   | with totals or counts: zero them              |
 | `+` / `-`             | increase/decrease the refresh interval        |
 | Up / Down             | scroll one line                               |
 | Page Up / Page Down   | scroll one page                               |
