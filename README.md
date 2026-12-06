@@ -7,8 +7,9 @@ A `top`-like per-port bandwidth monitor for SNMP-enabled switches.
 `switchtop` polls one or more switches over SNMP and shows, for every port,
 its link state, speed and live RX/TX rates. It also has views for packet
 counter rates (unicast, multicast, broadcast, errors, discards), for
-the total packets, bytes, errors and discards counted since the switch
-reset its counters, and for PoE (status, class, power, voltage,
+the total packets, bytes, errors and discards (since switchtop started,
+since they were zeroed or since the switch reset its counters), and for
+PoE (status, class, power, voltage,
 current). Each port is labelled with its
 alias and with what is connected to it: the LLDP neighbor, or the host
 name / IP / MAC address learned from the forwarding and ARP tables.
@@ -224,6 +225,8 @@ user and removed on exit, so that they never show in the process list.
 | `s`                   | cycle sort order: port, RX, TX, total         |
 | `d`                   | hide/show ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |
+| `t`                   | in the totals view: totals since switchtop started or zeroed, or since the switch reset its counters |
+| `z`                   | in the totals view: zero the totals           |
 | `+` / `-`             | increase/decrease the refresh interval        |
 | Up / Down             | scroll one line                               |
 | Page Up / Page Down   | scroll one page                               |

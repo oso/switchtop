@@ -149,6 +149,8 @@ COUNTERS = {
 
 RX_HC_PACKETS = ("rx_hc_ucast", "rx_hc_mcast", "rx_hc_bcast")
 TX_HC_PACKETS = ("tx_hc_ucast", "tx_hc_mcast", "tx_hc_bcast")
+TOTALS_COUNTERS = (*RX_HC_PACKETS, *TX_HC_PACKETS, "rx_octets", "tx_octets",
+                   "rx_errors", "tx_errors", "rx_discards", "tx_discards")
 
 PORT_WIDTH = 8
 
@@ -401,6 +403,8 @@ class Port:
     poe_mv: int | None = None
     poe_ma: int | None = None
     counters: dict[str, int] = field(default_factory=dict)
+    # Counter values when the totals were zeroed, None until sampled
+    baseline: dict[str, int] | None = None
     rates: dict[str, float] = field(default_factory=dict)
     sampled_at: float = 0.0
 
@@ -416,10 +420,19 @@ class Port:
             return f"{self.mac_count} MACs"
         return self.hostname or self.ip or self.mac
 
-    def counter_sum(self, *names):
-        counters = [self.counters[name] for name in names
-                    if name in self.counters]
-        return sum(counters) if counters else None
+    def total(self, name, since_zero):
+        value = self.counters.get(name)
+        if value is None or not since_zero:
+            return value
+        start = (self.baseline or {}).get(name)
+        if start is None:
+            return None
+        return (value - start) % 2**COUNTERS[name][1]
+
+    def total_sum(self, names, since_zero):
+        totals = [self.total(name, since_zero) for name in names]
+        totals = [t for t in totals if t is not None]
+        return sum(totals) if totals else None
 
     def rate_sum(self, *names):
         rates = [self.rates[name] for name in names if name in self.rates]
@@ -555,6 +568,11 @@ class Monitor:
 
     def wake(self):
         self.wake_event.set()
+
+    def zero_totals(self):
+        for port in self.ports.values():
+            port.baseline = None
+        self.wake()
 
     def _run(self, view):
         while True:
@@ -841,6 +859,10 @@ class Monitor:
                 self._refresh_static()
             indexes = [p.index for p in self.ports.values()
                        if view.show_all or view.is_switch_port(p)]
+            # The totals start from the first sample of every port, taken
+            # whatever the view, and again when they are zeroed.
+            if any(self.ports[i].baseline is None for i in indexes):
+                counters_wanted.update(TOTALS_COUNTERS)
             data = self.snmp.get_table(
                 [IF_OPER_STATUS, IF_HIGH_SPEED,
                  *(COUNTERS[name][0] for name in counters_wanted)], indexes)
@@ -869,6 +891,10 @@ class Monitor:
                                  COUNTER_FREEZE_SECONDS))
         for i in indexes:
             port = self.ports[i]
+            if port.baseline is None:
+                port.baseline = {name: value for name, value
+                                 in counters_by_port[i].items()
+                                 if name in TOTALS_COUNTERS}
             port.up = to_int(data[IF_OPER_STATUS].get(i, "0")) == OPER_STATUS_UP
             port.speed_mbps = to_int(data[IF_HIGH_SPEED].get(i, "0"))
             port.hostname = self.resolver.lookup(port.ip)
@@ -919,6 +945,10 @@ class View:
     sort_mode: str = "port"
     mode: str = "traffic"
     offset: int = 0
+    # Totals since switchtop started or they were zeroed, not since the
+    # switch reset its counters
+    totals_since_zero: bool = True
+    zeroed_at: str = field(default_factory=lambda: time.strftime("%H:%M:%S"))
 
     @property
     def columns(self):
@@ -1010,13 +1040,14 @@ def packet_cells(port, view):
 
 
 def totals_cells(port, view):
+    since_zero = view.totals_since_zero
     return [short_port_name(port.name), port.description,
             "up" if port.up else "down",
-            format_count(port.counter_sum(*RX_HC_PACKETS)),
-            format_count(port.counter_sum(*TX_HC_PACKETS)),
-            format_count(port.counters.get("rx_octets"), "B"),
-            format_count(port.counters.get("tx_octets"), "B"),
-            *(format_count(port.counters.get(name))
+            format_count(port.total_sum(RX_HC_PACKETS, since_zero)),
+            format_count(port.total_sum(TX_HC_PACKETS, since_zero)),
+            format_count(port.total("rx_octets", since_zero), "B"),
+            format_count(port.total("tx_octets", since_zero), "B"),
+            *(format_count(port.total(name, since_zero))
               for name in ("rx_errors", "tx_errors",
                            "rx_discards", "tx_discards"))]
 
@@ -1082,8 +1113,13 @@ def port_line(port, view):
 
 
 def status_line(view):
-    return (f"switchtop - {time.strftime('%H:%M:%S')} - View: {view.mode} - "
+    line = (f"switchtop - {time.strftime('%H:%M:%S')} - View: {view.mode} - "
             f"Sort: {view.sort_mode} - Interval: {view.interval:g}s")
+    if view.mode == "totals":
+        since = (view.zeroed_at if view.totals_since_zero
+                 else "switch counters reset")
+        line += f" - Since: {since}"
+    return line
 
 
 def switch_line(monitor, ports, view):
@@ -1159,7 +1195,8 @@ def run_batch(monitors, view, count):
 
 class Screen:
     HELP = ("q:quit  v:view  s:sort  d:hide down  b:bits/bytes  "
-            "+/-:interval  arrows/PgUp/PgDn:scroll")
+            "{}+/-:interval  arrows/PgUp/PgDn:scroll")
+    TOTALS_HELP = "t:totals since  z:zero totals  "
     BODY_TOP = 2
     MIN_BAR_WIDTH = 5
 
@@ -1255,7 +1292,9 @@ class Screen:
                             self.view.offset + self.body_height()]
         for y, row in enumerate(visible, start=self.BODY_TOP):
             self.draw_row(y, row)
-        self.put(self.stdscr.getmaxyx()[0] - 1, 0, self.HELP, curses.A_DIM)
+        totals_help = self.TOTALS_HELP if self.view.mode == "totals" else ""
+        self.put(self.stdscr.getmaxyx()[0] - 1, 0,
+                 self.HELP.format(totals_help), curses.A_DIM)
         self.stdscr.refresh()
 
     def clamp_offset(self):
@@ -1271,6 +1310,9 @@ class Screen:
                 (SORT_MODES.index(view.sort_mode) + 1) % len(SORT_MODES)]),
             ord("d"): lambda: setattr(view, "hide_down", not view.hide_down),
             ord("b"): lambda: setattr(view, "bytes_mode", not view.bytes_mode),
+            ord("t"): lambda: setattr(view, "totals_since_zero",
+                                      not view.totals_since_zero),
+            ord("z"): self.zero_totals,
             ord("+"): lambda: setattr(view, "interval", view.interval + 1),
             ord("-"): lambda: setattr(view, "interval",
                                       max(1, view.interval - 1)),
@@ -1281,8 +1323,17 @@ class Screen:
             curses.KEY_PPAGE: lambda: setattr(view, "offset",
                                               view.offset - page),
         }
+        if view.mode != "totals":
+            actions.pop(ord("t"))
+            actions.pop(ord("z"))
         if key in actions:
             actions[key]()
+
+    def zero_totals(self):
+        self.view.totals_since_zero = True
+        self.view.zeroed_at = time.strftime("%H:%M:%S")
+        for monitor in self.switches.monitors:
+            monitor.zero_totals()
 
     def next_view(self):
         views = list(VIEWS)

@@ -11,7 +11,8 @@ polls one or more switches over SNMP and shows, for every port, its link
 state, speed and live RX/TX rates.
 It also has views for packet counter rates (unicast, multicast,
 broadcast, errors, discards), for the total packets, bytes, errors and
-discards counted since the switch reset its counters, and for PoE
+discards (since switchtop started, since they were zeroed or since the
+switch reset its counters), and for PoE
 (status, class, power, voltage, current).
 Each port is labelled with its alias and with what is connected to it:
 the LLDP neighbor, or the host name, IP address or MAC address learned
@@ -169,8 +170,13 @@ Unicast, multicast and broadcast packet rates, errors and discards, in
 each direction.
 .TP
 .B totals
-Packets, bytes, errors and discards received and transmitted since the
-switch reset its counters (usually at boot).
+Packets, bytes, errors and discards received and transmitted since
+switchtop started or since they were zeroed with
+.BR z .
+With
+.BR t ,
+they are counted since the switch reset its counters instead (usually at
+boot).
 Packet totals need the 64-bit packet counters of IF-MIB.
 .TP
 .B poe
@@ -188,6 +194,13 @@ Hide or show the ports that are down.
 .TP
 .B b
 Toggle bits/s and bytes/s.
+.TP
+.B t
+In the totals view, show the totals since switchtop started or they were zeroed, or since
+the switch reset its counters.
+.TP
+.B z
+In the totals view, zero the totals.
 .TP
 .BR + " / " \-
 Increase or decrease the refresh interval by one second.
