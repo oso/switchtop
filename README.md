@@ -123,7 +123,7 @@ Options:
 | `-i`, `--interval`     | refresh interval in seconds (default: 2)               |
 | `-t`, `--timeout`      | SNMP timeout in seconds (default: 2)                   |
 | `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
-| `-d`, `--hide-down`    | hide the ports that are down                           |
+| `-d`, `--hide-down`    | hide the ports that are down (default; `--no-hide-down` shows them) |
 | `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
 | `-V`, `--view`         | initial view: `traffic`, `packets`, `totals` or `poe`  |
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
@@ -152,7 +152,7 @@ given on the command line take precedence:
     interval = 5
     timeout = 3
     all = no
-    hide-down = yes
+    hide-down = no
     bytes = yes
     view = traffic
     dns = no
@@ -197,7 +197,7 @@ their own section, the innermost group first:
     hosts = sw-lab 192.168.1.10 lab-router
     community = lan1-secret
     # used when lan1 is given as host
-    hide-down = yes
+    hide-down = no
     view = poe
 
     # an alias, also in lan1, with its own community
@@ -223,7 +223,7 @@ user and removed on exit, so that they never show in the process list.
 |-----------------------|-----------------------------------------------|
 | `v`                   | cycle views: traffic, packets, totals, PoE    |
 | `s`                   | cycle sort order: port, RX, TX, total         |
-| `d`                   | hide/show ports that are down                 |
+| `d`                   | show/hide ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |
 | `c`                   | in the packets view: show rates or counts     |
 | `t`                   | with totals or counts: since switchtop started or zeroed, or since the switch reset its counters |

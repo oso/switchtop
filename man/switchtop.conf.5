@@ -69,6 +69,7 @@ Show all interfaces, not only physical ports and LAGs
 .BI hide\-down " = " boolean
 Hide the ports that are down
 .RB ( \-\-hide\-down ).
+The default is yes.
 .TP
 .BI bytes " = " boolean
 Show rates in bytes/s instead of bits/s
@@ -140,12 +141,12 @@ For instance, with
 .EX
 [lab]
 hosts = sw-lab1 sw-lab2
-hide-down = yes
+hide-down = no
 view = poe
 .EE
 .PP
 .B switchtop lab
-starts in the PoE view, hiding the ports that are down.
+starts in the PoE view, showing the ports that are down.
 .SH SWITCH SECTIONS
 Any other section holds the SNMP settings of one switch.
 It is named after the switch: the host name or IP address it is given
@@ -256,7 +257,7 @@ snmp-version = 2c
 interval = 5
 timeout = 3
 all = no
-hide-down = yes
+hide-down = no
 bytes = yes
 view = traffic
 dns = no

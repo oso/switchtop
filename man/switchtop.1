@@ -129,7 +129,10 @@ Show all interfaces, not only physical ports and LAGs.
 .TP
 .BR \-d ", " \-\-hide\-down ", " \-\-no\-hide\-down
 Hide the ports that are down.
-They can be shown again with the
+This is the default; use
+.B \-\-no\-hide\-down
+to show them.
+They can be shown or hidden with the
 .B d
 key.
 .TP
@@ -195,7 +198,8 @@ Cycle views: traffic, packets, totals, PoE.
 Cycle sort order: port, RX, TX, total.
 .TP
 .B d
-Hide or show the ports that are down.
+Show or hide the ports that are down.
+They are hidden by default.
 .TP
 .B b
 Toggle bits/s and bytes/s.

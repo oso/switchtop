@@ -940,7 +940,7 @@ def counter_rate(before, after, bits, elapsed):
 class View:
     interval: float
     show_all: bool
-    hide_down: bool = False
+    hide_down: bool = True
     bytes_mode: bool = False
     sort_mode: str = "port"
     mode: str = "traffic"
@@ -1218,7 +1218,7 @@ def run_batch(monitors, view, count):
 
 
 class Screen:
-    HELP = ("q:quit  v:view  s:sort  d:hide down  b:bits/bytes  "
+    HELP = ("q:quit  v:view  s:sort  d:{} down  b:bits/bytes  "
             "{}+/-:interval  arrows/PgUp/PgDn:scroll")
     PACKETS_HELP = "c:rates/counts  "
     TOTALS_HELP = "t:totals since  z:zero totals  "
@@ -1321,7 +1321,8 @@ class Screen:
         if self.view.shows_totals:
             view_help += self.TOTALS_HELP
         self.put(self.stdscr.getmaxyx()[0] - 1, 0,
-                 self.HELP.format(view_help), curses.A_DIM)
+                 self.HELP.format("show" if self.view.hide_down else "hide",
+                                  view_help), curses.A_DIM)
         self.stdscr.refresh()
 
     def clamp_offset(self):
@@ -2270,8 +2271,8 @@ def parse_args():
             default=False,
             help="show all interfaces, not only physical ports and LAGs")
     setting("hide-down", "-d", "--hide-down",
-            action=argparse.BooleanOptionalAction, default=False,
-            help="hide the ports that are down")
+            action=argparse.BooleanOptionalAction, default=True,
+            help="hide the ports that are down (default)")
     setting("bytes", "-B", "--bytes", action=argparse.BooleanOptionalAction,
             default=False,
             help="show rates in bytes/s instead of bits/s")
