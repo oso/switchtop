@@ -9,8 +9,10 @@ switchtop \- top-like per-port bandwidth monitor for SNMP-enabled switches
 .B switchtop
 polls one or more switches over SNMP and shows, for every port, its link
 state, speed and live RX/TX rates.
-It also has views for packet counters (unicast, multicast, broadcast,
-errors, discards) and PoE (status, class, power, voltage, current).
+It also has views for packet counter rates (unicast, multicast,
+broadcast, errors, discards), for the total packets, bytes, errors and
+discards counted since the switch reset its counters, and for PoE
+(status, class, power, voltage, current).
 Each port is labelled with its alias and with what is connected to it:
 the LLDP neighbor, or the host name, IP address or MAC address learned
 from the forwarding and ARP tables.
@@ -135,7 +137,7 @@ Show rates in bytes/s instead of bits/s.
 .TP
 .BR \-V ", " \-\-view =\fIVIEW\fR
 Initial view:
-.BR traffic " (the default), " packets " or " poe .
+.BR traffic " (the default), " packets ", " totals " or " poe .
 .TP
 .BR \-N ", " \-\-no\-dns ", " \-\-dns
 Do not resolve IP addresses to host names.
@@ -166,12 +168,17 @@ Link state, speed, RX and TX rates, and what is connected to each port.
 Unicast, multicast and broadcast packet rates, errors and discards, in
 each direction.
 .TP
+.B totals
+Packets, bytes, errors and discards received and transmitted since the
+switch reset its counters (usually at boot).
+Packet totals need the 64-bit packet counters of IF-MIB.
+.TP
 .B poe
 PoE status, class, power, voltage and current of each port.
 .SH INTERACTIVE KEYS
 .TP
 .B v
-Cycle views: traffic, packets, PoE.
+Cycle views: traffic, packets, totals, PoE.
 .TP
 .B s
 Cycle sort order: port, RX, TX, total.

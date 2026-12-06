@@ -6,8 +6,10 @@ A `top`-like per-port bandwidth monitor for SNMP-enabled switches.
 
 `switchtop` polls one or more switches over SNMP and shows, for every port,
 its link state, speed and live RX/TX rates. It also has views for packet
-counters (unicast, multicast, broadcast, errors, discards) and PoE
-(status, class, power, voltage, current). Each port is labelled with its
+counter rates (unicast, multicast, broadcast, errors, discards), for
+the total packets, bytes, errors and discards counted since the switch
+reset its counters, and for PoE (status, class, power, voltage,
+current). Each port is labelled with its
 alias and with what is connected to it: the LLDP neighbor, or the host
 name / IP / MAC address learned from the forwarding and ARP tables.
 
@@ -122,7 +124,7 @@ Options:
 | `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
 | `-d`, `--hide-down`    | hide the ports that are down                           |
 | `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
-| `-V`, `--view`         | initial view: `traffic`, `packets` or `poe`            |
+| `-V`, `--view`         | initial view: `traffic`, `packets`, `totals` or `poe`  |
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
 | `-b`, `--batch`        | print to stdout instead of an interactive screen       |
 | `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
@@ -218,7 +220,7 @@ user and removed on exit, so that they never show in the process list.
 
 | Key                   | Action                                        |
 |-----------------------|-----------------------------------------------|
-| `v`                   | cycle views: traffic, packets, PoE            |
+| `v`                   | cycle views: traffic, packets, totals, PoE    |
 | `s`                   | cycle sort order: port, RX, TX, total         |
 | `d`                   | hide/show ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |

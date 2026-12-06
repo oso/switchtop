@@ -139,7 +139,16 @@ COUNTERS = {
     "rx_errors": ("1.3.6.1.2.1.2.2.1.14", 32),
     "tx_discards": ("1.3.6.1.2.1.2.2.1.19", 32),
     "tx_errors": ("1.3.6.1.2.1.2.2.1.20", 32),
+    "rx_hc_ucast": ("1.3.6.1.2.1.31.1.1.1.7", 64),
+    "rx_hc_mcast": ("1.3.6.1.2.1.31.1.1.1.8", 64),
+    "rx_hc_bcast": ("1.3.6.1.2.1.31.1.1.1.9", 64),
+    "tx_hc_ucast": ("1.3.6.1.2.1.31.1.1.1.11", 64),
+    "tx_hc_mcast": ("1.3.6.1.2.1.31.1.1.1.12", 64),
+    "tx_hc_bcast": ("1.3.6.1.2.1.31.1.1.1.13", 64),
 }
+
+RX_HC_PACKETS = ("rx_hc_ucast", "rx_hc_mcast", "rx_hc_bcast")
+TX_HC_PACKETS = ("tx_hc_ucast", "tx_hc_mcast", "tx_hc_bcast")
 
 PORT_WIDTH = 8
 
@@ -406,6 +415,11 @@ class Port:
         if self.mac_count > 1:
             return f"{self.mac_count} MACs"
         return self.hostname or self.ip or self.mac
+
+    def counter_sum(self, *names):
+        counters = [self.counters[name] for name in names
+                    if name in self.counters]
+        return sum(counters) if counters else None
 
     def rate_sum(self, *names):
         rates = [self.rates[name] for name in names if name in self.rates]
@@ -955,14 +969,16 @@ def format_speed(mbps):
     return f"{mbps}M"
 
 
-def format_count(value):
+def format_count(value, unit=""):
     if value is None:
         return "-"
-    for prefix in ("", "K", "M", "G"):
-        if value < 1000 or prefix == "G":
+    for prefix in ("", "K", "M", "G", "T", "P"):
+        if value < 1000 or prefix == "P":
             break
         value /= 1000
-    return f"{value:.0f}" if not prefix else f"{value:.1f}{prefix}"
+    if not prefix:
+        return f"{value:.0f}{unit}"
+    return f"{value:.1f}{prefix}{unit}"
 
 
 def format_milli(value, unit):
@@ -993,6 +1009,18 @@ def packet_cells(port, view):
             format_count(port.rate_sum("rx_discards", "tx_discards"))]
 
 
+def totals_cells(port, view):
+    return [short_port_name(port.name), port.description,
+            "up" if port.up else "down",
+            format_count(port.counter_sum(*RX_HC_PACKETS)),
+            format_count(port.counter_sum(*TX_HC_PACKETS)),
+            format_count(port.counters.get("rx_octets"), "B"),
+            format_count(port.counters.get("tx_octets"), "B"),
+            *(format_count(port.counters.get(name))
+              for name in ("rx_errors", "tx_errors",
+                           "rx_discards", "tx_discards"))]
+
+
 def poe_cells(port, view):
     return [short_port_name(port.name), port.description,
             "up" if port.up else "down",
@@ -1007,10 +1035,15 @@ PACKET_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4,
                   ("RX UC", 7, ">"), ("RX MC", 7, ">"), ("RX BC", 7, ">"),
                   ("TX UC", 7, ">"), ("TX MC", 7, ">"), ("TX BC", 7, ">"),
                   ("ERR", 6, ">"), ("DROP", 6, ">")]
+TOTALS_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4, "<"),
+                  ("RX PKTS", 7, ">"), ("TX PKTS", 7, ">"),
+                  ("RX BYTES", 8, ">"), ("TX BYTES", 8, ">"),
+                  ("RX ERR", 6, ">"), ("TX ERR", 6, ">"),
+                  ("RX DROP", 7, ">"), ("TX DROP", 7, ">")]
 POE_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
                ("POE", 8, "<"), ("CLASS", 5, ">"), ("POWER", 8, ">"),
                ("VOLTAGE", 8, ">"), ("CURRENT", 8, ">")]
-ALERT_COLUMNS = ("ERR", "DROP")
+ALERT_COLUMNS = ("ERR", "DROP", "RX ERR", "TX ERR", "RX DROP", "TX DROP")
 
 
 @dataclass(frozen=True)
@@ -1026,6 +1059,9 @@ VIEWS = {
                         ("rx_ucast", "rx_mcast", "rx_bcast", "tx_ucast",
                          "tx_mcast", "tx_bcast", "rx_errors", "tx_errors",
                          "rx_discards", "tx_discards")),
+    "totals": ViewSpec(TOTALS_COLUMNS, totals_cells,
+                       (*RX_HC_PACKETS, *TX_HC_PACKETS, "rx_errors",
+                        "tx_errors", "rx_discards", "tx_discards")),
     "poe": ViewSpec(POE_COLUMNS, poe_cells),
 }
 
@@ -1730,6 +1766,10 @@ def feature_report(monitor):
     ports = [p for p in monitor.ports.values()
              if packets_view.is_switch_port(p)]
     counters = {name for p in ports for name in p.counters}
+    monitor.poll(View(interval=0, show_all=False, mode="totals"))
+    total_ports = sum(any(name in p.counters
+                          for name in (*RX_HC_PACKETS, *TX_HC_PACKETS))
+                      for p in ports)
     monitor.poll(View(interval=0, show_all=False, mode="poe"))
     tables = monitor.snmp.walk(LLDP_LOC_PORT_ID, DOT1Q_TP_FDB_PORT,
                                IP_NET_TO_MEDIA_PHYS_ADDRESS,
@@ -1761,6 +1801,9 @@ def feature_report(monitor):
         ", ".join(present) + (f" (no {', '.join(missing)})"
                               if missing and present else "")
         if present else "no packet counters")
+    add(total_ports > 0, "Packet totals",
+        f"64-bit packet counters on {total_ports}/{len(ports)} ports"
+        if total_ports else "no 64-bit packet counters (IF-MIB ifXTable)")
     up_ports = [p for p in ports if p.up]
     add(any(p.speed_mbps for p in up_ports), "Link speed",
         "ifHighSpeed" if any(p.speed_mbps for p in up_ports)
