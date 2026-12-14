@@ -1,5 +1,5 @@
 NAME		:= switchtop
-VERSION		?= 1.0.0
+VERSION		?= 1.1.0
 RELEASE		?= 1
 DESCRIPTION	:= top-like per-port bandwidth monitor for SNMP-enabled switches
 MAINTAINER	?= $(shell git config user.name 2>/dev/null || echo "Unknown") <$(shell git config user.email 2>/dev/null || echo "unknown@localhost")>
