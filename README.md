@@ -125,7 +125,7 @@ Options:
 | `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
 | `-d`, `--hide-down`    | hide the ports that are down (default; `--no-hide-down` shows them) |
 | `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
-| `-V`, `--view`         | initial view: `traffic`, `packets`, `totals` or `poe`  |
+| `-V`, `--view`         | initial view: `traffic`, `packets`, `totals`, `poe` or `topology` |
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
 | `-b`, `--batch`        | print to stdout instead of an interactive screen       |
 | `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
@@ -221,17 +221,43 @@ user and removed on exit, so that they never show in the process list.
 
 | Key                   | Action                                        |
 |-----------------------|-----------------------------------------------|
-| `v`                   | cycle views: traffic, packets, totals, PoE    |
+| `v`                   | cycle views: traffic, packets, totals, PoE, topology |
 | `s`                   | cycle sort order: port, RX, TX, total         |
 | `d`                   | show/hide ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |
 | `c`                   | in the packets view: show rates or counts     |
 | `t`                   | with totals or counts: since switchtop started or zeroed, or since the switch reset its counters |
+| `h`                   | in the topology view: show/hide the hosts     |
 | `z`                   | with totals or counts: zero them              |
 | `+` / `-`             | increase/decrease the refresh interval        |
 | Up / Down             | scroll one line                               |
 | Page Up / Page Down   | scroll one page                               |
 | `q`                   | quit                                          |
+
+### Topology
+
+The topology view shows the switches and what is connected to their ports,
+with the ports, speed and rates of each link:
+
+    NODE                PORTS          SPEED         TO       FROM ADDRESS
+    core                                                           10.0.0.2
+    ├┄ tplink           gi2 - port 8      1G  99.7 Mb/s 897.5 Mb/s 10.0.0.4
+    │  ├─ 10.0.0.51     port 1            1G  62.2 Mb/s 560.4 Mb/s 02:00:00:00:02:59
+    │  └─ 3 devices     port 2            1G  99.6 Mb/s 896.6 Mb/s
+    └─ acc              gi9 - gi9         1G   2.7 Mb/s  24.0 Mb/s 10.0.0.3
+                        gi10 - gi10       1G   2.7 Mb/s  24.0 Mb/s
+
+`TO` and `FROM` are the rates to and from the node of the row. A link that
+closes a loop is shown as a branch to `↺` and the name of the other node.
+The addresses are only shown when the terminal is wide enough.
+
+The links between switches come from their LLDP neighbors. Switches without
+LLDP are placed using the forwarding tables; these links are dashed, as
+they may skip a switch that is not monitored. Hosts are named after the
+ARP tables of all the monitored switches and routers: monitor the router of
+the network too, to see names and IP addresses rather than MAC addresses.
+Several devices behind a port with no LLDP neighbor (an unmanaged switch,
+an access point, ...) are shown as a single node.
 
 ## License
 

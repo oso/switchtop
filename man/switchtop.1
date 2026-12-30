@@ -141,7 +141,7 @@ Show rates in bytes/s instead of bits/s.
 .TP
 .BR \-V ", " \-\-view =\fIVIEW\fR
 Initial view:
-.BR traffic " (the default), " packets ", " totals " or " poe .
+.BR traffic " (the default), " packets ", " totals ", " poe " or " topology .
 .TP
 .BR \-N ", " \-\-no\-dns ", " \-\-dns
 Do not resolve IP addresses to host names.
@@ -189,10 +189,26 @@ Packet totals need the 64-bit packet counters of IF-MIB.
 .TP
 .B poe
 PoE status, class, power, voltage and current of each port.
+.TP
+.B topology
+The switches and what is connected to their ports, as a tree, with the
+ports and speed of each link, and the rates to and from the node of the
+row.
+A link that closes a loop is a branch to an arrow and the name of the other
+node.
+The addresses are only shown when the terminal is wide enough.
+.IP
+The links between switches come from their LLDP neighbors.
+Switches without LLDP are placed using the forwarding tables; these links
+are dashed, as they may skip a switch that is not monitored.
+Hosts are named after the ARP tables of all the monitored switches and
+routers.
+Several devices behind a port with no LLDP neighbor are shown as a single
+node.
 .SH INTERACTIVE KEYS
 .TP
 .B v
-Cycle views: traffic, packets, totals, PoE.
+Cycle views: traffic, packets, totals, PoE, topology.
 .TP
 .B s
 Cycle sort order: port, RX, TX, total.
@@ -210,6 +226,9 @@ In the packets view, show the packet rates or the packet counts.
 .B t
 In the totals view, or the packets view showing counts, show them since switchtop started or they were zeroed, or since
 the switch reset its counters.
+.TP
+.B h
+In the topology view, show or hide the hosts.
 .TP
 .B z
 In the totals view, or the packets view showing counts, zero them.

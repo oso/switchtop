@@ -22,11 +22,13 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
 IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
+IF_PHYS_ADDRESS = "1.3.6.1.2.1.2.2.1.6"
 IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
 IF_HIGH_SPEED = "1.3.6.1.2.1.31.1.1.1.15"
 SYS_DESCR = "1.3.6.1.2.1.1.1.0"
@@ -53,23 +55,29 @@ MTXR_POE_STATUS = "1.3.6.1.4.1.14988.1.1.15.1.1.3"
 MTXR_POE_VOLTAGE_DV = "1.3.6.1.4.1.14988.1.1.15.1.1.4"
 MTXR_POE_CURRENT_MA = "1.3.6.1.4.1.14988.1.1.15.1.1.5"
 MTXR_POE_POWER_DW = "1.3.6.1.4.1.14988.1.1.15.1.1.6"
+LLDP_LOC_CHASSIS_ID = "1.0.8802.1.1.2.1.3.2.0"
 LLDP_LOC_PORT_ID_SUBTYPE = "1.0.8802.1.1.2.1.3.7.1.2"
 LLDP_LOC_PORT_ID = "1.0.8802.1.1.2.1.3.7.1.3"
 LLDP_LOC_PORT_DESC = "1.0.8802.1.1.2.1.3.7.1.4"
 LLDP_REM_CHASSIS_ID = "1.0.8802.1.1.2.1.4.1.1.5"
+LLDP_REM_PORT_ID = "1.0.8802.1.1.2.1.4.1.1.7"
 LLDP_REM_PORT_DESC = "1.0.8802.1.1.2.1.4.1.1.8"
 LLDP_REM_SYS_NAME = "1.0.8802.1.1.2.1.4.1.1.9"
+LLDP_REM_MAN_ADDR_IF_SUBTYPE = "1.0.8802.1.1.2.1.4.2.1.3"
 UNIFI_IF_NAME = "1.3.6.1.4.1.41112.1.6.2.1.1.5"
 UNIFI_VAP_ESSID = "1.3.6.1.4.1.41112.1.6.1.2.1.6"
 UNIFI_VAP_NAME = "1.3.6.1.4.1.41112.1.6.1.2.1.7"
 UNIFI_VAP_RADIO = "1.3.6.1.4.1.41112.1.6.1.2.1.9"
+DOT1D_BASE_BRIDGE_ADDRESS = "1.3.6.1.2.1.17.1.1.0"
 DOT1D_BASE_PORT_IFINDEX = "1.3.6.1.2.1.17.1.4.1.2"
 DOT1Q_TP_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"
 IP_NET_TO_MEDIA_PHYS_ADDRESS = "1.3.6.1.2.1.4.22.1.2"
+LAG_PORT_ATTACHED_AGG_ID = "1.2.840.10006.300.43.1.2.1.1.13"
 
 IF_TYPE_ETHERNET = 6
 IF_TYPE_LAG = 161
 OPER_STATUS_UP = 1
+ADDRESS_FAMILY_IPV4 = 1
 LLDP_PORT_ID_INTERFACE_ALIAS = 1
 LLDP_PORT_ID_LOCAL = 7
 STATIC_REFRESH_SECONDS = 30
@@ -155,6 +163,8 @@ TOTALS_COUNTERS = (*RX_HC_PACKETS, *TX_HC_PACKETS, "rx_octets", "tx_octets",
 PORT_WIDTH = 8
 
 SORT_MODES = ["port", "rx", "tx", "total"]
+
+TOPOLOGY_LISTED_HOSTS = 20
 
 
 class SnmpError(Exception):
@@ -375,11 +385,39 @@ def normalize_mac(value):
     return ":".join(f"{int(octet, 16):02x}" for octet in octets)
 
 
+def canonical_id(chassis_id):
+    return to_mac(chassis_id) or chassis_id.strip().lower()
+
+
+def to_mac(value):
+    """Return a MAC address in canonical form, or "" if it is not one."""
+    try:
+        mac = normalize_mac(value)
+    except ValueError:
+        return ""
+    return mac if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) else ""
+
+
 def to_int(value, default=0):
     try:
         return int(value)
     except ValueError:
         return default
+
+
+@dataclass(frozen=True)
+class Neighbor:
+    """A device announcing itself over LLDP on a port."""
+    chassis_id: str
+    name: str = ""
+    port: str = ""
+    port_id: str = ""
+    addresses: tuple[str, ...] = ()
+
+    @property
+    def label(self):
+        label = self.name or self.chassis_id
+        return f"{label} ({self.port})" if self.port else label
 
 
 @dataclass
@@ -388,12 +426,16 @@ class Port:
     name: str
     descr: str = ""
     alias: str = ""
-    neighbors: tuple[str, ...] = ()
-    mac_count: int = 0
+    neighbors: tuple[Neighbor, ...] = ()
+    macs: frozenset[str] = frozenset()
     mac: str = ""
     ip: str = ""
     hostname: str = ""
     if_type: int = 0
+    # MAC address of the port itself
+    phys_mac: str = ""
+    # ifIndex of the LAG the port is a member of
+    lag: int = 0
     up: bool = False
     physical: bool = True
     speed_mbps: int = 0
@@ -412,7 +454,12 @@ class Port:
     def description(self):
         alias = self.alias if self.alias != self.name else ""
         return " / ".join(filter(None, [alias,
-                                        *(self.neighbors or [self.host])]))
+                                        *([n.label for n in self.neighbors]
+                                          or [self.host])]))
+
+    @property
+    def mac_count(self):
+        return len(self.macs)
 
     @property
     def host(self):
@@ -550,6 +597,10 @@ class Monitor:
         self.physical_ports = physical_ports
         self.ports = {}
         self.ifindex_by_bridge_port = {}
+        self.ip_by_mac = {}
+        self.address = ""
+        self.chassis_id = ""
+        self.own_macs = frozenset()
         self.sys_name = ""
         self.object_id = ""
         self.uptime_seconds = None
@@ -558,6 +609,8 @@ class Monitor:
         self.poe_used_w = None
         self.error = ""
         self.static_refreshed_at = None
+        # Whether the last static refresh got what the topology needs
+        self.topology_known = False
         self.system_refreshed_at = None
         self.counters_sampled_at = None
         self.generation = 0
@@ -594,7 +647,7 @@ class Monitor:
         return ("no SNMP answer: switch down, SNMP disabled or wrong "
                 f"{credentials}")
 
-    def _refresh_static(self):
+    def _refresh_static(self, topology):
         values = self.snmp.get(SYS_NAME, SYS_OBJECT_ID)
         self.sys_name = values.get(SYS_NAME, "")
         self.object_id = values.get(SYS_OBJECT_ID, "").lstrip(".")
@@ -635,8 +688,11 @@ class Monitor:
                              and (not bridged or index in bridged))
             ports[index] = port
         self.ports = ports
-        self._refresh_neighbors()
+        self._refresh_neighbors(topology)
         self._refresh_hosts()
+        if topology:
+            self._refresh_identity()
+        self.topology_known = topology
         self.static_refreshed_at = time.monotonic()
 
     def is_vendor(self, enterprise):
@@ -665,26 +721,68 @@ class Monitor:
             interfaces[name] = f"{essid} ({band})" if band else essid
         return interfaces
 
-    def _refresh_neighbors(self):
+    def _optional_walk(self, column):
+        try:
+            return self.snmp.walk(column)[column]
+        except SnmpError:
+            return {}
+
+    def _refresh_identity(self):
+        """Learn what identifies the switch in the tables of the others."""
+        self.address = resolve_address(self.host)
+        try:
+            values = self.snmp.get(LLDP_LOC_CHASSIS_ID,
+                                   DOT1D_BASE_BRIDGE_ADDRESS)
+        except SnmpError:
+            values = {}
+        self.chassis_id = canonical_id(values.get(LLDP_LOC_CHASSIS_ID, ""))
+        macs = {to_mac(value) for value in values.values()}
+        for (index,), value in self._optional_walk(IF_PHYS_ADDRESS).items():
+            mac = to_mac(value)
+            macs.add(mac)
+            if index in self.ports:
+                self.ports[index].phys_mac = mac
+        self.own_macs = frozenset(macs - {"", "00:00:00:00:00:00"})
+        lags = self._optional_walk(LAG_PORT_ATTACHED_AGG_ID)
+        for port in self.ports.values():
+            port.lag = to_int(lags.get((port.index,), "0"))
+
+    def _neighbor_addresses(self):
+        """Return the IPv4 management addresses of each LLDP neighbor.
+
+        They are in the index of the table: the index of the neighbor, the
+        address family, the address length, omitted by some agents, and the
+        address.
+        """
+        addresses = {}
+        for key in self._optional_walk(LLDP_REM_MAN_ADDR_IF_SUBTYPE):
+            if len(key) >= 8 and key[3] == ADDRESS_FAMILY_IPV4:
+                addresses.setdefault(key[:3], []).append(
+                    ".".join(map(str, key[-4:])))
+        return addresses
+
+    def _refresh_neighbors(self, topology):
         try:
             data = self.snmp.walk(LLDP_LOC_PORT_ID_SUBTYPE, LLDP_LOC_PORT_ID,
                                   LLDP_LOC_PORT_DESC, LLDP_REM_CHASSIS_ID,
                                   LLDP_REM_PORT_DESC, LLDP_REM_SYS_NAME)
         except SnmpError:
             return
+        port_ids = self._optional_walk(LLDP_REM_PORT_ID) if topology else {}
+        addresses = self._neighbor_addresses() if topology else {}
         neighbors = {}
         for key, chassis_id in data[LLDP_REM_CHASSIS_ID].items():
             _, local_port, _ = key
             ifindex = self._lldp_ifindex(local_port, data)
             if ifindex is None:
                 continue
-            label = data[LLDP_REM_SYS_NAME].get(key) or chassis_id
-            remote_port = data[LLDP_REM_PORT_DESC].get(key)
-            if remote_port:
-                label += f" ({remote_port})"
-            neighbors.setdefault(ifindex, []).append(label)
+            neighbors.setdefault(ifindex, []).append(Neighbor(
+                chassis_id, data[LLDP_REM_SYS_NAME].get(key, ""),
+                data[LLDP_REM_PORT_DESC].get(key, ""), port_ids.get(key, ""),
+                tuple(addresses.get(key, []))))
         for port in self.ports.values():
-            port.neighbors = tuple(sorted(neighbors.get(port.index, [])))
+            port.neighbors = tuple(sorted(neighbors.get(port.index, []),
+                                          key=lambda n: n.label))
 
     def _lldp_ifindex(self, port_num, data):
         """Find the ifIndex of an LLDP local port number.
@@ -726,14 +824,13 @@ class Monitor:
             if ifindex:
                 mac = ":".join(f"{octet:02x}" for octet in mac_octets)
                 macs.setdefault(ifindex, set()).add(mac)
-        ip_by_mac = {
+        self.ip_by_mac = {
             normalize_mac(mac): ".".join(map(str, ip))
             for (_, *ip), mac in data[IP_NET_TO_MEDIA_PHYS_ADDRESS].items()}
         for port in self.ports.values():
-            port_macs = macs.get(port.index, set())
-            port.mac_count = len(port_macs)
-            port.mac = next(iter(port_macs)) if len(port_macs) == 1 else ""
-            port.ip = ip_by_mac.get(port.mac, "")
+            port.macs = frozenset(macs.get(port.index, ()))
+            port.mac = next(iter(port.macs)) if len(port.macs) == 1 else ""
+            port.ip = self.ip_by_mac.get(port.mac, "")
 
     def _refresh_system(self):
         values = self.snmp.get(SYS_UP_TIME, CISCOSB_CPU_UTIL_LAST_MINUTE,
@@ -855,8 +952,9 @@ class Monitor:
     def _poll(self, view):
         counters_wanted = {"rx_octets", "tx_octets", *view.counters}
         try:
-            if is_due(self.static_refreshed_at, STATIC_REFRESH_SECONDS):
-                self._refresh_static()
+            if (is_due(self.static_refreshed_at, STATIC_REFRESH_SECONDS)
+                    or (view.polls_topology and not self.topology_known)):
+                self._refresh_static(view.polls_topology)
             indexes = [p.index for p in self.ports.values()
                        if view.show_all or view.is_switch_port(p)]
             # The totals start from the first sample of every port, taken
@@ -951,6 +1049,12 @@ class View:
     zeroed_at: str = field(default_factory=lambda: time.strftime("%H:%M:%S"))
     # Packet counts instead of rates in the packets view
     packet_counts: bool = False
+    # Show the hosts in the topology, not only the switches
+    show_hosts: bool = True
+
+    @property
+    def polls_topology(self):
+        return self.mode == "topology"
 
     @property
     def columns(self):
@@ -1096,6 +1200,8 @@ TOTALS_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4,
 POE_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
                ("POE", 8, "<"), ("CLASS", 5, ">"), ("POWER", 8, ">"),
                ("VOLTAGE", 8, ">"), ("CURRENT", 8, ">")]
+TOPOLOGY_COLUMNS = [("NODE", 30, "<"), ("PORTS", 18, "<"), ("SPEED", 5, ">"),
+                    ("TO", 10, ">"), ("FROM", 10, ">"), ("ADDRESS", 17, "<")]
 ALERT_COLUMNS = ("ERR", "DROP", "RX ERR", "TX ERR", "RX DROP", "TX DROP")
 
 
@@ -1116,16 +1222,34 @@ VIEWS = {
                        (*RX_HC_PACKETS, *TX_HC_PACKETS, "rx_errors",
                         "tx_errors", "rx_discards", "tx_discards")),
     "poe": ViewSpec(POE_COLUMNS, poe_cells),
+    "topology": ViewSpec(TOPOLOGY_COLUMNS, lambda row, view: row.cells),
 }
+
+
+def cell_level(title, cell):
+    """Return how to highlight a cell: "good", "bad", "alert" or ""."""
+    if title == "POE" and cell in POE_FAULT_STATUSES:
+        return "alert"
+    if title == "ST" or (title == "POE" and cell == "on"):
+        return "good" if cell in ("up", "on") else "bad"
+    if title in ALERT_COLUMNS and cell not in ("0", "-"):
+        return "alert"
+    return ""
+
+
+def util_level(util):
+    if util is None or util < 0.5:
+        return "good"
+    return "warning" if util < 0.8 else "alert"
 
 
 def fit(text, width, align):
     return f"{text[:width]:{align}{width}}"
 
 
-def header_line(view):
+def header_line(columns):
     return " ".join(fit(title, width, align)
-                    for title, width, align in view.columns)
+                    for title, width, align in columns)
 
 
 def port_line(port, view):
@@ -1135,8 +1259,10 @@ def port_line(port, view):
 
 
 def status_line(view):
-    line = (f"switchtop - {time.strftime('%H:%M:%S')} - View: {view.mode} - "
-            f"Sort: {view.sort_mode} - Interval: {view.interval:g}s")
+    line = f"switchtop - {time.strftime('%H:%M:%S')} - View: {view.mode}"
+    if view.mode != "topology":
+        line += f" - Sort: {view.sort_mode}"
+    line += f" - Interval: {view.interval:g}s"
     if view.mode == "packets":
         line += f" - Show: {'counts' if view.packet_counts else 'rates'}"
     if view.shows_totals:
@@ -1177,7 +1303,15 @@ class SwitchRow:
     error: bool
 
 
+@dataclass
+class TopologyRow:
+    cells: list
+    levels: list
+
+
 def screen_rows(monitors, view):
+    if view.mode == "topology":
+        return topology_rows(Topology(monitors, view).build(), view)
     rows = []
     for monitor in monitors:
         ports = view.visible_ports(monitor.ports)
@@ -1200,12 +1334,13 @@ def poll_all(monitors, view):
 
 
 def run_batch(monitors, view, count):
+    sys.stdout.reconfigure(errors="replace")
     poll_all(monitors, view)
     for i in range(count):
         time.sleep(view.interval)
         poll_all(monitors, view)
         print(status_line(view))
-        print(header_line(view))
+        print(header_line(view.columns))
         for row in screen_rows(monitors, view):
             if row is None:
                 print()
@@ -1218,8 +1353,10 @@ def run_batch(monitors, view, count):
 
 
 class Screen:
-    HELP = ("q:quit  v:view  s:sort  d:{} down  b:bits/bytes  "
-            "{}+/-:interval  arrows/PgUp/PgDn:scroll")
+    HELP = ("q:quit  v:view  {}b:bits/bytes  "
+            "+/-:interval  arrows/PgUp/PgDn:scroll")
+    PORTS_HELP = "s:sort  d:{} down  "
+    TOPOLOGY_HELP = "h:{} hosts  "
     PACKETS_HELP = "c:rates/counts  "
     TOTALS_HELP = "t:totals since  z:zero totals  "
     BODY_TOP = 2
@@ -1236,6 +1373,10 @@ class Screen:
             curses.init_pair(pair, color, -1)
         self.green, self.red, self.yellow = (curses.color_pair(n)
                                              for n in (1, 2, 3))
+        self.attrs = {"": 0, "strong": curses.A_BOLD,
+                      "good": self.green, "bad": self.red,
+                      "warning": self.yellow,
+                      "alert": self.red | curses.A_BOLD}
         self.rows = []
         self.drawn_generation = None
 
@@ -1248,33 +1389,38 @@ class Screen:
         except curses.error:
             pass
 
-    def util_attr(self, util):
-        if util is None or util < 0.5:
-            return self.green
-        return self.yellow if util < 0.8 else self.red | curses.A_BOLD
-
     def draw_row(self, y, row):
         if row is None:
             return
         if isinstance(row, SwitchRow):
             attr = self.red if row.error else 0
             self.put(y, 0, row.text, attr | curses.A_BOLD)
+        elif isinstance(row, TopologyRow):
+            self.draw_cells(y, row.cells, row.levels)
         else:
             self.draw_port(y, row)
 
-    def draw_port(self, y, port):
+    def columns(self):
+        """Return the columns, without the addresses if they do not fit."""
+        columns = self.view.columns
+        needed = sum(width + 1 for _, width, _ in columns)
+        if (self.view.mode == "topology"
+                and needed > self.stdscr.getmaxyx()[1]):
+            return columns[:-1]
+        return columns
+
+    def draw_cells(self, y, cells, levels):
         x = 0
-        for cell, (title, width, align) in zip(self.view.cells(port),
-                                               self.view.columns):
-            attr = 0
-            if title == "ST" or (title == "POE" and cell == "on"):
-                attr = self.green if cell in ("up", "on") else self.red
-            elif title == "POE" and cell in POE_FAULT_STATUSES:
-                attr = self.red | curses.A_BOLD
-            elif title in ALERT_COLUMNS and cell not in ("0", "-"):
-                attr = self.red | curses.A_BOLD
-            self.put(y, x, fit(cell, width, align), attr)
+        for cell, level, (_, width, align) in zip(cells, levels,
+                                                  self.columns()):
+            self.put(y, x, fit(cell, width, align), self.attrs[level])
             x += width + 1
+
+    def draw_port(self, y, port):
+        cells = self.view.cells(port)
+        self.draw_cells(y, cells, [cell_level(title, cell)
+                                   for cell, (title, _, _)
+                                   in zip(cells, self.view.columns)])
         if self.view.mode == "traffic":
             self.draw_bars(y, port)
 
@@ -1293,7 +1439,7 @@ class Screen:
                 continue
             filled = min(inner, round(util * inner))
             self.put(y, x, "[")
-            self.put(y, x + 1, "|" * filled, self.util_attr(util))
+            self.put(y, x + 1, "|" * filled, self.attrs[util_level(util)])
             self.put(y, x + 1 + inner, "]")
 
     def draw_bar_titles(self, y):
@@ -1310,19 +1456,25 @@ class Screen:
         self.clamp_offset()
         width = self.stdscr.getmaxyx()[1]
         self.put(0, 0, status_line(self.view), curses.A_BOLD)
-        self.put(1, 0, header_line(self.view).ljust(width), curses.A_REVERSE)
+        self.put(1, 0, header_line(self.columns()).ljust(width), curses.A_REVERSE)
         if self.view.mode == "traffic":
             self.draw_bar_titles(1)
         visible = self.rows[self.view.offset:
                             self.view.offset + self.body_height()]
         for y, row in enumerate(visible, start=self.BODY_TOP):
             self.draw_row(y, row)
-        view_help = self.PACKETS_HELP if self.view.mode == "packets" else ""
+        if self.view.mode == "topology":
+            view_help = self.TOPOLOGY_HELP.format(
+                "hide" if self.view.show_hosts else "show")
+        else:
+            view_help = self.PORTS_HELP.format(
+                "show" if self.view.hide_down else "hide")
+        if self.view.mode == "packets":
+            view_help += self.PACKETS_HELP
         if self.view.shows_totals:
             view_help += self.TOTALS_HELP
         self.put(self.stdscr.getmaxyx()[0] - 1, 0,
-                 self.HELP.format("show" if self.view.hide_down else "hide",
-                                  view_help), curses.A_DIM)
+                 self.HELP.format(view_help), curses.A_DIM)
         self.stdscr.refresh()
 
     def clamp_offset(self):
@@ -1337,6 +1489,8 @@ class Screen:
             ord("s"): lambda: setattr(view, "sort_mode", SORT_MODES[
                 (SORT_MODES.index(view.sort_mode) + 1) % len(SORT_MODES)]),
             ord("d"): lambda: setattr(view, "hide_down", not view.hide_down),
+            ord("h"): lambda: setattr(view, "show_hosts",
+                                      not view.show_hosts),
             ord("b"): lambda: setattr(view, "bytes_mode", not view.bytes_mode),
             ord("t"): lambda: setattr(view, "totals_since_zero",
                                       not view.totals_since_zero),
@@ -1357,6 +1511,11 @@ class Screen:
             actions.pop(ord("z"))
         if view.mode != "packets":
             actions.pop(ord("c"))
+        if view.mode == "topology":
+            actions.pop(ord("s"))
+            actions.pop(ord("d"))
+        else:
+            actions.pop(ord("h"))
         if key in actions:
             actions[key]()
 
@@ -1830,6 +1989,417 @@ class SwitchSet:
             return [SwitchRow("Waiting for switches to be discovered...",
                               False)]
         return []
+
+
+@dataclass
+class TopologyLink:
+    """A link between two nodes, with its port on the monitored ends."""
+    source: str
+    target: str
+    source_port: Port | None = None
+    target_port: Port | None = None
+    # Name of the target port when the target is not monitored
+    target_port_name: str = ""
+    inferred: bool = False
+
+
+@dataclass
+class TopologyEdge:
+    """The parallel links between two nodes, as JSON objects."""
+    source: str
+    target: str
+    links: list
+    in_tree: bool = False
+
+    def reverse(self):
+        self.source, self.target = self.target, self.source
+        self.links = [reverse_link(link) for link in self.links]
+
+
+def reverse_link(link):
+    swapped = {"source_port": "target_port", "target_port": "source_port",
+               "forward": "backward", "backward": "forward",
+               "forward_level": "backward_level",
+               "backward_level": "forward_level"}
+    return {swapped.get(key, key): value for key, value in link.items()}
+
+
+def natural_key(text):
+    """Sort key putting gi2 before gi10."""
+    return [int(part) if part.isdecimal() else part.lower()
+            for part in re.split(r"([0-9]+)", text)]
+
+
+class Topology:
+    """Graph of the switches and of what is connected to them.
+
+    The links between switches come from their LLDP neighbors. The switches
+    without LLDP are placed using the forwarding tables: a switch is behind
+    the port where its own MAC addresses were learned.
+
+    The graph is laid out as trees, each growing from its most central
+    switch. The links closing a loop are left out of the trees.
+    """
+
+    def __init__(self, monitors, view):
+        self.view = view
+        self.monitors = monitors
+        self.ports = {m.host: [p for p in list(m.ports.values()) if p.up
+                               and (view.show_all or view.is_switch_port(p))]
+                      for m in monitors}
+        self.ip_by_mac = {}
+        for monitor in monitors:
+            self.ip_by_mac.update(monitor.ip_by_mac)
+        self.nodes = {}
+        self.links = []
+        self.facing = {}
+        self.edges = {}
+
+    def build(self):
+        """Return the nodes, in tree order, and the edges between them."""
+        for monitor in self.monitors:
+            self._add_node(self._id(monitor), "switch",
+                           monitor.sys_name or monitor.name or monitor.host,
+                           [monitor.host], bool(monitor.error))
+        self._link_neighbors()
+        self._link_by_forwarding()
+        self._link_hosts()
+        self._merge_links()
+        nodes = []
+        edges = []
+        for monitor in self.monitors:
+            if "depth" not in self.nodes[self._id(monitor)]:
+                self._grow_tree(self._find_root(self._id(monitor)),
+                                nodes, edges)
+        edges += [edge for node_edges in self.edges.values()
+                  for node_id, edge in node_edges.items()
+                  if not edge.in_tree and node_id == edge.target]
+        return {"nodes": nodes, "edges": [vars(edge) for edge in edges]}
+
+    def _merge_links(self):
+        self.edges = {node_id: {} for node_id in self.nodes}
+        for link in self.links:
+            edge = self.edges[link.source].get(link.target)
+            if edge is None:
+                edge = TopologyEdge(link.source, link.target, [])
+                self.edges[link.source][link.target] = edge
+                self.edges[link.target][link.source] = edge
+            item = self._link_json(link)
+            edge.links.append(item if edge.source == link.source
+                              else reverse_link(item))
+
+    def _distances(self, start):
+        distances = {start: 0}
+        pending = [start]
+        for node_id in pending:
+            for other in self.edges[node_id]:
+                if other not in distances:
+                    distances[other] = distances[node_id] + 1
+                    pending.append(other)
+        return distances
+
+    def _find_root(self, node_id):
+        """Return the most central switch connected to a node."""
+        return min((other for other in self._distances(node_id)
+                    if self.nodes[other]["kind"] == "switch"),
+                   key=lambda other: (max(self._distances(other).values()),
+                                      -len(self.edges[other]),
+                                      natural_key(other)))
+
+    def _grow_tree(self, root, nodes, edges):
+        distances = self._distances(root)
+        self.nodes[root]["depth"] = 0
+        children = {}
+        for node_id in distances:
+            for other, edge in self.edges[node_id].items():
+                if "depth" in self.nodes[other]:
+                    continue
+                self.nodes[other]["depth"] = distances[other]
+                edge.in_tree = True
+                if edge.source != node_id:
+                    edge.reverse()
+                children.setdefault(node_id, []).append(edge)
+
+        def add(node_id):
+            nodes.append(self.nodes[node_id])
+            for edge in sorted(children.get(node_id, []), key=lambda e:
+                               natural_key(e.links[0]["source_port"])):
+                edges.append(edge)
+                add(edge.target)
+
+        add(root)
+
+    @staticmethod
+    def _id(monitor):
+        return f"switch:{monitor.host}"
+
+    def _add_node(self, node_id, kind, label, details, error=False):
+        self.nodes.setdefault(node_id, {
+            "id": node_id, "kind": kind, "label": label,
+            "details": [d for d in details if d and d != label],
+            "error": error})
+
+    def _find_monitor(self, neighbor):
+        chassis_id = canonical_id(neighbor.chassis_id)
+        for monitor in self.monitors:
+            if chassis_id and chassis_id in (monitor.chassis_id,
+                                             *monitor.own_macs):
+                return monitor
+        for monitor in self.monitors:
+            if monitor.address in neighbor.addresses:
+                return monitor
+        # Names may be the default ones, shared by several switches
+        name = neighbor.name.lower()
+        named = [m for m in self.monitors if name
+                 and m.sys_name.lower() == name and not m.chassis_id]
+        return named[0] if len(named) == 1 else None
+
+    def _find_port(self, monitor, neighbor):
+        for value in filter(None, (neighbor.port_id, neighbor.port)):
+            mac = to_mac(value)
+            found = [p for p in self.ports[monitor.host]
+                     if value in (p.name, p.descr, p.alias)
+                     or (mac and mac == p.phys_mac)]
+            if len(found) == 1:
+                return found[0]
+        return None
+
+    def _link_neighbors(self):
+        for monitor in self.monitors:
+            for port in self.ports[monitor.host]:
+                for neighbor in port.neighbors:
+                    self._link_neighbor(monitor, port, neighbor)
+
+    def _link_neighbor(self, monitor, port, neighbor):
+        source = self._id(monitor)
+        peer = self._find_monitor(neighbor)
+        if peer is monitor:
+            return
+        if peer is None:
+            target = f"lldp:{canonical_id(neighbor.chassis_id)}"
+            self._add_node(target, "neighbor",
+                           neighbor.name or neighbor.chassis_id,
+                           [*neighbor.addresses, neighbor.chassis_id])
+            self.links.append(TopologyLink(
+                source, target, port,
+                target_port_name=neighbor.port or neighbor.port_id))
+            return
+        target = self._id(peer)
+        peer_port = self._find_port(peer, neighbor)
+        # The other end usually reported the same link already
+        for link in self.links:
+            if ((link.source, link.target) == (target, source)
+                    and link.target_port in (None, port)
+                    and peer_port in (None, link.source_port)):
+                link.target_port = port
+                return
+        self.links.append(TopologyLink(
+            source, target, port, peer_port,
+            "" if peer_port else neighbor.port or neighbor.port_id))
+
+    def _port_facing(self, monitor, other):
+        """Return the port of a switch leading to another one, or None."""
+        key = (monitor.host, other.host)
+        if key not in self.facing:
+            self.facing[key] = (self._port_seeing(monitor, other.own_macs)
+                                or self._port_sharing(monitor, other))
+        return self.facing[key]
+
+    def _port_seeing(self, monitor, macs):
+        best = max(self.ports[monitor.host], default=None,
+                   key=lambda p: len(p.macs & macs))
+        return best if best and best.macs & macs else None
+
+    def _port_sharing(self, monitor, other):
+        """Find the port leading to a switch whose MACs were not learned.
+
+        If that switch sees this one, what it sees on its other ports is
+        on its side.
+        """
+        toward = self._port_seeing(other, monitor.own_macs)
+        if toward is None:
+            return None
+        behind = frozenset().union(*(p.macs for p in self.ports[other.host]
+                                     if p is not toward))
+        return self._port_seeing(monitor, behind - toward.macs)
+
+    def _is_between(self, middle, a, b):
+        toward_a = self._port_facing(middle, a)
+        toward_b = self._port_facing(middle, b)
+        if toward_a and toward_b:
+            return toward_a is not toward_b
+        if any(p.macs for p in self.ports[middle.host]):
+            return False
+        # A switch without forwarding table, seen from both sides
+        from_a = self._port_seeing(a, middle.own_macs)
+        from_b = self._port_seeing(b, middle.own_macs)
+        return (from_a is not None and from_a is self._port_facing(a, b)
+                and from_b is not None and from_b is self._port_facing(b, a))
+
+    def _attached_neighbors(self, monitor, port):
+        """Return the LLDP neighbors of a port, or of the members of a LAG."""
+        return [neighbor for p in self.ports[monitor.host]
+                if p is port or p.lag == port.index
+                for neighbor in p.neighbors]
+
+    def _link_end(self, monitor, port):
+        """Return the node to link when another switch is behind a port.
+
+        It is the switch itself, unless the port has an LLDP neighbor that
+        is not monitored: the other switch is then behind that neighbor.
+        """
+        if port is not None:
+            neighbors = self._attached_neighbors(monitor, port)
+            if len(neighbors) == 1 and not self._find_monitor(neighbors[0]):
+                return f"lldp:{canonical_id(neighbors[0].chassis_id)}", None
+        return self._id(monitor), port
+
+    def _connected(self, node_id):
+        connected = set()
+        pending = [node_id]
+        while pending:
+            node = pending.pop()
+            if node in connected:
+                continue
+            connected.add(node)
+            for link in self.links:
+                if link.source == node:
+                    pending.append(link.target)
+                elif link.target == node:
+                    pending.append(link.source)
+        return connected
+
+    def _link_by_forwarding(self):
+        for a, b in combinations(self.monitors, 2):
+            port_a, port_b = self._port_facing(a, b), self._port_facing(b, a)
+            if port_a is None and port_b is None:
+                continue
+            if any(self._is_between(m, a, b) for m in self.monitors
+                   if m is not a and m is not b):
+                continue
+            source, source_port = self._link_end(a, port_a)
+            target, target_port = self._link_end(b, port_b)
+            if target not in self._connected(source):
+                self.links.append(TopologyLink(source, target, source_port,
+                                               target_port, inferred=True))
+
+    def _link_hosts(self):
+        switch_macs = frozenset().union(*(m.own_macs for m in self.monitors))
+        for monitor in self.monitors:
+            uplinks = [self._port_facing(monitor, other)
+                       for other in self.monitors if other is not monitor]
+            for port in self.ports[monitor.host]:
+                macs = sorted(port.macs - switch_macs)
+                if (not macs or any(port is uplink for uplink in uplinks)
+                        or self._attached_neighbors(monitor, port)):
+                    continue
+                node_id = f"port:{monitor.host}:{port.index}"
+                if len(macs) == 1:
+                    ip = self.ip_by_mac.get(macs[0], "")
+                    name = monitor.resolver.lookup(ip)
+                    self._add_node(node_id, "host", name or ip or macs[0],
+                                   [ip, macs[0]])
+                else:
+                    self._add_node(node_id, "segment", f"{len(macs)} devices",
+                                   self._host_list(monitor, macs))
+                self.links.append(TopologyLink(self._id(monitor), node_id,
+                                               port))
+
+    def _host_list(self, monitor, macs):
+        hosts = []
+        for mac in macs[:TOPOLOGY_LISTED_HOSTS]:
+            ip = self.ip_by_mac.get(mac, "")
+            hosts.append(" - ".join(filter(None, (
+                monitor.resolver.lookup(ip), ip, mac))))
+        if len(macs) > TOPOLOGY_LISTED_HOSTS:
+            hosts.append(f"and {len(macs) - TOPOLOGY_LISTED_HOSTS} more")
+        return hosts
+
+    def _link_json(self, link):
+        source, target = link.source_port, link.target_port
+        port = source or target
+        # Rates and loads from the source to the target, and back
+        forward = backward = (None, None)
+        if port:
+            forward = (port.tx_bps, port.tx_util)
+            backward = (port.rx_bps, port.rx_util)
+        if not source:
+            forward, backward = backward, forward
+        util = max((u for _, u in (forward, backward) if u is not None),
+                   default=None)
+        return {"source_port": source.name if source else "",
+                "target_port": (target.name if target
+                                else link.target_port_name),
+                "speed": format_speed(port.speed_mbps) if port else "-",
+                "forward": format_rate(forward[0], self.view.bytes_mode),
+                "backward": format_rate(backward[0], self.view.bytes_mode),
+                "forward_level": util_level(forward[1]),
+                "backward_level": util_level(backward[1]),
+                "util": util, "level": util_level(util),
+                "inferred": link.inferred}
+
+
+HOST_KINDS = ("host", "segment")
+
+
+def link_cells(link):
+    ports = " - ".join(short_port_name(name) for name
+                       in (link["source_port"], link["target_port"]) if name)
+    return ([ports, link["speed"], link["forward"], link["backward"]],
+            ["", "", link["forward_level"], link["backward_level"]])
+
+
+def node_row(prefix, node, link=None):
+    cells, levels = link_cells(link) if link else ([""] * 4, [""] * 4)
+    address = ("" if node["kind"] == "segment" or not node["details"]
+               else node["details"][0])
+    level = ("bad" if node["error"]
+             else "strong" if node["kind"] == "switch" else "")
+    return TopologyRow([prefix + node["label"], *cells, address],
+                       [level, *levels, ""])
+
+
+def topology_rows(graph, view):
+    """Draw the trees of a topology, one link per row.
+
+    The branches deduced from the forwarding tables are dashed. A link
+    closing a loop is a branch to a node drawn elsewhere, marked with an
+    arrow.
+    """
+    nodes = {node["id"]: node for node in graph["nodes"]
+             if view.show_hosts or node["kind"] not in HOST_KINDS}
+    branches = {node_id: [] for node_id in nodes}
+    for edge in graph["edges"]:
+        if edge["target"] in nodes:
+            branches[edge["source"]].append(edge)
+    rows = []
+
+    def add_branches(node_id, prefix):
+        for n, edge in enumerate(branches[node_id], start=1):
+            last = n == len(branches[node_id])
+            target = edge["target"]
+            link, *parallel_links = edge["links"]
+            branch = (("└" if last else "├")
+                      + ("┄ " if link["inferred"] else "─ ")
+                      + ("" if edge["in_tree"] else "↺ "))
+            rows.append(node_row(prefix + branch, nodes[target], link))
+            below = prefix + ("   " if last else "│  ")
+            has_branches = edge["in_tree"] and branches[target]
+            for parallel in parallel_links:
+                cells, levels = link_cells(parallel)
+                rows.append(TopologyRow(
+                    [below + ("│" if has_branches else ""), *cells, ""],
+                    ["", *levels, ""]))
+            if edge["in_tree"]:
+                add_branches(target, below)
+
+    for node_id, node in nodes.items():
+        if node["depth"] == 0:
+            if rows:
+                rows.append(None)
+            rows.append(node_row("", node))
+            add_branches(node_id, "")
+    return rows
 
 
 def resolve_address(host):
