@@ -131,6 +131,8 @@ SNMP_BULK_REPETITIONS = 50
 # Some agents (e.g. FS switches) drop the responses that do not fit in one
 # packet instead of answering tooBig: walks then time out.
 SNMP_BULK_REPETITIONS_FALLBACK = 10
+# Printed by snmpbulkwalk as the value of the last object of the agent
+SNMP_END_OF_MIB = "No more variables left in this MIB View"
 SNMP_VERSIONS = ["1", "2c", "3"]
 SNMP_AUTH_PROTOCOLS = ["MD5", "SHA", "SHA-224", "SHA-256", "SHA-384",
                        "SHA-512"]
@@ -385,7 +387,7 @@ def parse_column(column, output):
     for line in output.splitlines():
         oid, _, value = line.partition(" ")
         oid = oid.lstrip(".")
-        if oid.startswith(prefix):
+        if oid.startswith(prefix) and not value.startswith(SNMP_END_OF_MIB):
             index = tuple(int(n) for n in oid[len(prefix):].split("."))
             values[index] = unquote(value)
     return values

@@ -50,8 +50,6 @@ def test_other_views(net, switchtop, observe):
     assert monitor.ports[1].rate_sum("rx_ucast") == 10000
 
 
-@pytest.mark.xfail(strict=True, reason="the end of the MIB replaces the last "
-                                       "value of the column")
 def test_column_at_the_end_of_the_mib(net, observe):
     net.switch("switch", port_count=2,
                mibs=[m for m in Switch.mibs if m != mibs.engine])
