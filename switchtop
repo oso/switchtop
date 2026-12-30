@@ -445,6 +445,8 @@ class Port:
     if_type: int = 0
     # MAC address of the port itself
     phys_mac: str = ""
+    # Port ID in the LLDP frames it sends
+    lldp_id: str = ""
     # ifIndex of the LAG the port is a member of
     lag: int = 0
     up: bool = False
@@ -791,7 +793,11 @@ class Monitor:
                 chassis_id, data[LLDP_REM_SYS_NAME].get(key, ""),
                 data[LLDP_REM_PORT_DESC].get(key, ""), port_ids.get(key, ""),
                 tuple(addresses.get(key, []))))
+        lldp_ids = {self._lldp_ifindex(local_port, data): port_id
+                    for (local_port,), port_id
+                    in data[LLDP_LOC_PORT_ID].items()}
         for port in self.ports.values():
+            port.lldp_id = lldp_ids.get(port.index, "")
             port.neighbors = tuple(sorted(neighbors.get(port.index, []),
                                           key=lambda n: n.label))
 
@@ -2170,6 +2176,11 @@ class Topology:
         return named[0] if len(named) == 1 else None
 
     def _find_port(self, monitor, neighbor):
+        sending = [p for p in self.ports[monitor.host]
+                   if p.lldp_id and canonical_id(p.lldp_id)
+                   == canonical_id(neighbor.port_id)]
+        if len(sending) == 1:
+            return sending[0]
         for value in filter(None, (neighbor.port_id, neighbor.port)):
             mac = to_mac(value)
             found = [p for p in self.ports[monitor.host]

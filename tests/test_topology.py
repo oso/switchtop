@@ -69,10 +69,8 @@ def test_loop(net, observe):
 @pytest.mark.parametrize("options", [
     {},
     {"lldp_port_id": "mac", "lldp_port_descr": False},
-    pytest.param({"lldp_port_id": "local", "lldp_port_descr": False},
-                 marks=pytest.mark.xfail(
-                     strict=True, reason="local port IDs are not matched with "
-                                         "the ports of the other switch")),
+    {"lldp_port_id": "local", "lldp_port_descr": False},
+    {"lldp_port_id": "local", "lldp_port_descr": False, "first_ifindex": 49},
 ], ids=str)
 def test_parallel_links(net, observe, options):
     a, b = net.switch("a", **options), net.switch("b", **options)
