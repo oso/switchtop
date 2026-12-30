@@ -13,11 +13,13 @@ endif
 DESTDIR		?=
 BINDIR		:= $(PREFIX)/bin
 MANDIR		:= $(PREFIX)/share/man
+WEBDIR		:= $(PREFIX)/share/$(NAME)/web
 
 BUILDDIR	:= build
 DISTDIR		:= dist
 
 MANPAGES	:= man/$(NAME).1 man/$(NAME).conf.5
+WEBFILES	:= web/index.html web/$(NAME).css web/$(NAME).js
 
 # Arch package
 ARCH_DIR	:= $(BUILDDIR)/arch
@@ -72,26 +74,29 @@ all: packages
 # No install -D, which BSD and macOS do not have
 install:
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(MANDIR)/man1 \
-		$(DESTDIR)$(MANDIR)/man5
+		$(DESTDIR)$(MANDIR)/man5 $(DESTDIR)$(WEBDIR)
 	install -m755 $(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
 	install -m644 man/$(NAME).1 $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	install -m644 man/$(NAME).conf.5 \
 		$(DESTDIR)$(MANDIR)/man5/$(NAME).conf.5
+	install -m644 $(WEBFILES) $(DESTDIR)$(WEBDIR)
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(NAME)
 	rm -f $(DESTDIR)$(MANDIR)/man1/$(NAME).1
 	rm -f $(DESTDIR)$(MANDIR)/man5/$(NAME).conf.5
+	rm -f $(addprefix $(DESTDIR)$(WEBDIR)/,$(notdir $(WEBFILES)))
+	-rmdir $(DESTDIR)$(WEBDIR) $(DESTDIR)$(PREFIX)/share/$(NAME)
 
 packages: arch deb
 
 # ---------------------------------------------------------------------------
 # Arch Linux (.pkg.tar.zst) via makepkg
 # ---------------------------------------------------------------------------
-arch: $(NAME) $(MANPAGES)
+arch: $(NAME) $(MANPAGES) $(WEBFILES)
 	rm -rf $(ARCH_DIR)
 	mkdir -p $(ARCH_DIR) $(DISTDIR)
-	cp $(NAME) $(MANPAGES) $(ARCH_DIR)/
+	cp $(NAME) $(MANPAGES) $(WEBFILES) $(ARCH_DIR)/
 	{ \
 	echo "# Maintainer: $(MAINTAINER)"; \
 	echo "pkgname=$(NAME)"; \
@@ -102,13 +107,14 @@ arch: $(NAME) $(MANPAGES)
 	echo "license=('$(LICENSE)')"; \
 	echo "depends=($(ARCH_DEPENDS))"; \
 	echo "optdepends=($(ARCH_OPTDEPENDS))"; \
-	echo "source=('$(NAME)' '$(NAME).1' '$(NAME).conf.5')"; \
-	echo "sha256sums=('SKIP' 'SKIP' 'SKIP')"; \
+	echo "source=('$(NAME)' '$(NAME).1' '$(NAME).conf.5' $(foreach f,$(notdir $(WEBFILES)),'$(f)'))"; \
+	echo "sha256sums=('SKIP' 'SKIP' 'SKIP' $(foreach f,$(WEBFILES),'SKIP'))"; \
 	echo ""; \
 	echo "package() {"; \
 	echo "	install -Dm755 \"\$$srcdir/$(NAME)\" \"\$$pkgdir/usr/bin/$(NAME)\""; \
 	echo "	install -Dm644 \"\$$srcdir/$(NAME).1\" \"\$$pkgdir/usr/share/man/man1/$(NAME).1\""; \
 	echo "	install -Dm644 \"\$$srcdir/$(NAME).conf.5\" \"\$$pkgdir/usr/share/man/man5/$(NAME).conf.5\""; \
+	echo "	install -Dm644 -t \"\$$pkgdir/usr/share/$(NAME)/web\" $(notdir $(WEBFILES))"; \
 	echo "}"; \
 	} > $(ARCH_DIR)/PKGBUILD
 	cd $(ARCH_DIR) && PKGDEST=$(CURDIR)/$(DISTDIR) makepkg -f --nodeps
@@ -118,7 +124,7 @@ arch: $(NAME) $(MANPAGES)
 # ---------------------------------------------------------------------------
 deb: $(DEB_FILE)
 
-$(DEB_FILE): $(NAME) $(MANPAGES) Makefile
+$(DEB_FILE): $(NAME) $(MANPAGES) $(WEBFILES) Makefile
 	rm -rf $(DEB_DIR)
 	mkdir -p $(DEB_ROOT)/DEBIAN $(DISTDIR)
 	$(MAKE) --no-print-directory install DESTDIR=$(CURDIR)/$(DEB_ROOT) PREFIX=/usr

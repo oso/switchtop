@@ -156,6 +156,16 @@ When switches are discovered, wait for the discovery to settle first.
 Number of samples printed in batch mode.
 The default is 1.
 .TP
+.BR \-w ", " \-\-web
+Serve web pages instead of showing an interactive screen, see
+.BR "WEB PAGES" .
+.TP
+.BR \-l ", " \-\-listen =[\fIADDRESS\fR:]\fIPORT\fR
+Address and port of the web pages.
+An IPv6 address must be in square brackets.
+The default is
+.BR 127.0.0.1:8080 .
+.TP
 .BR \-F ", " \-\-features
 List the features available on the given switches (traffic, packets,
 PoE, CPU usage, LLDP neighbors, hosts, ...) and exit.
@@ -245,6 +255,16 @@ Scroll one page.
 .TP
 .BR q ", " Q
 Quit.
+.SH WEB PAGES
+With
+.BR \-\-web ,
+the views are shown in web pages, the topology being drawn as a graph.
+.PP
+The pages cannot change anything, but they have no password nor
+encryption.
+They are only served to the local machine by default.
+When listening on a loopback address, requests naming another host than
+the local one are refused.
 .SH ENVIRONMENT
 .TP
 .B XDG_CONFIG_HOME
@@ -319,6 +339,12 @@ List what switchtop can show for a switch:
 .PP
 .RS
 .B switchtop \-F sw-core
+.RE
+.PP
+Serve web pages to the network:
+.PP
+.RS
+.B switchtop \-w \-l 0.0.0.0:8080
 .RE
 .PP
 Monitor the switches of the

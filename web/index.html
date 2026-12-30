@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>switchtop</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="switchtop.css">
+<script src="switchtop.js" defer></script>
+</head>
+<body>
+<header>
+<h1>switchtop</h1>
+<nav id="views" aria-label="Views">
+<button type="button" data-view="traffic">Traffic</button>
+<button type="button" data-view="packets">Packets</button>
+<button type="button" data-view="totals">Totals</button>
+<button type="button" data-view="poe">PoE</button>
+<button type="button" data-view="topology">Topology</button>
+</nav>
+</header>
+<form id="controls">
+<label data-for="traffic packets totals poe">Sort
+<select name="sort">
+<option value="port">port</option>
+<option value="rx">RX rate</option>
+<option value="tx">TX rate</option>
+<option value="total">total rate</option>
+</select></label>
+<label data-for="traffic packets totals poe"><input type="checkbox" name="hide_down"> Hide ports that are down</label>
+<label data-for="traffic packets totals poe topology"><input type="checkbox" name="bytes"> Bytes/s</label>
+<label data-for="packets"><input type="checkbox" name="counts"> Counts instead of rates</label>
+<label data-for="totals counts"><input type="checkbox" name="since_start"> Since switchtop started</label>
+<label data-for="topology"><input type="checkbox" name="hosts"> Hosts</label>
+</form>
+<p id="status" role="status"></p>
+<ul id="messages"></ul>
+<main id="content"></main>
+<div id="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

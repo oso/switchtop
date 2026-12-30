@@ -108,6 +108,7 @@ Examples:
     switchtop -b -n 3 sw-core            # print three samples to stdout
     switchtop -F sw-core                 # list what switchtop can show for it
     switchtop lan0                       # switches of a group of the config
+    switchtop -w                         # serve web pages on port 8080
 
 Options:
 
@@ -129,6 +130,8 @@ Options:
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
 | `-b`, `--batch`        | print to stdout instead of an interactive screen       |
 | `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
+| `-w`, `--web`          | serve web pages instead of an interactive screen       |
+| `-l`, `--listen`       | `[ADDRESS:]PORT` of the web pages (default: `127.0.0.1:8080`) |
 | `-F`, `--features`     | list the features available on the given switches and exit |
 
 The boolean options `--discover`, `--all`, `--hide-down`, `--bytes` and
@@ -157,6 +160,7 @@ given on the command line take precedence:
     view = traffic
     dns = no
     count = 1
+    listen = 127.0.0.1:8080
 
 Booleans accept `yes`/`no`, `true`/`false`, `on`/`off` and `1`/`0`.
 
@@ -258,6 +262,17 @@ ARP tables of all the monitored switches and routers: monitor the router of
 the network too, to see names and IP addresses rather than MAC addresses.
 Several devices behind a port with no LLDP neighbor (an unmanaged switch,
 an access point, ...) are shown as a single node.
+
+### Web pages
+
+With `-w`, switchtop serves web pages on <http://127.0.0.1:8080/> showing
+the same views as the interactive screen, the topology being drawn as a
+graph.
+
+The pages cannot change anything, but they have no password nor encryption.
+They are only served to the local machine by default: use
+`--listen 0.0.0.0:8080` to serve them to the network, or a reverse proxy to
+add authentication.
 
 ## License
 

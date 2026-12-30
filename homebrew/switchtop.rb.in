@@ -14,7 +14,7 @@ class Switchtop < Formula
     rewrite_shebang detected_python_shebang, "switchtop"
     # net-snmp is keg-only: use its tools rather than the older ones of
     # macOS, which lack the SHA-2 authentication protocols of SNMPv3.
-    libexec.install "switchtop"
+    libexec.install "switchtop", "web"
     (bin/"switchtop").write_env_script libexec/"switchtop",
       PATH: "#{Formula["net-snmp"].opt_bin}:$PATH"
     man1.install "man/switchtop.1"
