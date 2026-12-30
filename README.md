@@ -274,6 +274,36 @@ They are only served to the local machine by default: use
 `--listen 0.0.0.0:8080` to serve them to the network, or a reverse proxy to
 add authentication.
 
+## Tests
+
+`make test` runs the tests, which need [pytest](https://pytest.org) and the
+net-snmp tools, but neither a switch nor root. They run on Linux, where all
+the `127.0.0.0/8` addresses are usable.
+
+The topology is tested on simulated networks: the switches learn MAC
+addresses, block loops, exchange LLDP frames and count the traffic, and each
+of them answers SNMP on its own loopback address. A test builds a network and
+checks what switchtop shows of it:
+
+    def test_example(net, observe):
+        core = net.switch("core")
+        access = net.switch("access", lldp=False)
+        net.connect(core[1], access[8])
+        pc = net.host("pc", access[1])
+        net.traffic(core, pc, 100)
+        topology = observe().topology
+        assert inferred("core", "gi1", "gi8", "access") in topology.links
+        assert topology.loads("core", "access")[0].sent == "100.0 Mb/s"
+
+To extend the simulation:
+
+- the options of the switches are the class attributes of `Switch` in
+  `tests/simnet.py`: set them for one switch with `net.switch(name, ...)`, or
+  in a subclass to simulate a model, as `JetStreamSwitch`;
+- the MIBs are functions of `tests/mibs.py`, listed in the `mibs` attribute of
+  a switch: add one to simulate another MIB, or replace one to reproduce a
+  quirk of an agent.
+
 ## License
 
 GPL-2.0-or-later. See [COPYING](COPYING).

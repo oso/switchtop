@@ -51,6 +51,9 @@ REMOTE		?= origin
 TAG		:= v$(VERSION)
 RELEASE_FILES	:= $(TARBALL) $(ARCH_FILE) $(DEB_FILE) $(BREW_FORMULA)
 
+PYTHON		?= python3
+PYTEST_ARGS	?= -v
+
 # Screenshot of the interactive screen, captured from a detached tmux session
 SCREENSHOT	?= docs/screenshot.png
 SCREENSHOT_ARGS	?=
@@ -67,7 +70,7 @@ TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 		   --format=gnu
 
 .PHONY: all install uninstall arch deb packages tarball brew release \
-	screenshot clean
+	screenshot test check clean
 
 all: packages
 
@@ -89,6 +92,10 @@ uninstall:
 	-rmdir $(DESTDIR)$(WEBDIR) $(DESTDIR)$(PREFIX)/share/$(NAME)
 
 packages: arch deb
+
+# Needs pytest and the net-snmp tools
+test check:
+	$(PYTHON) -B -m pytest $(PYTEST_ARGS) tests
 
 # ---------------------------------------------------------------------------
 # Arch Linux (.pkg.tar.zst) via makepkg
