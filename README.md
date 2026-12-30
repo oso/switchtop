@@ -295,7 +295,19 @@ checks what switchtop shows of it:
         assert inferred("core", "gi1", "gi8", "access") in topology.links
         assert topology.loads("core", "access")[0].sent == "100.0 Mb/s"
 
+`make demo` runs switchtop itself on a simulated network, with traffic that
+varies, to see and try it without any switch:
+
+    make demo                       # interactive screen
+    make demo ARGS=-w               # web pages
+    make demo NETWORK=ring          # another network
+    tests/demo.py --list            # list the networks
+    tests/demo.py office -V poe     # any option of switchtop can be given
+
 To extend the simulation:
+
+- the networks of the demo are the functions of `tests/demo.py` marked with
+  `@demo`: add one to see switchtop on another network;
 
 - the options of the switches are the class attributes of `Switch` in
   `tests/simnet.py`: set them for one switch with `net.switch(name, ...)`, or

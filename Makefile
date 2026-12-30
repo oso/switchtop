@@ -54,6 +54,10 @@ RELEASE_FILES	:= $(TARBALL) $(ARCH_FILE) $(DEB_FILE) $(BREW_FORMULA)
 PYTHON		?= python3
 PYTEST_ARGS	?= -v
 
+# Simulated network to run switchtop on, and options of switchtop
+NETWORK		?= office
+ARGS		?=
+
 # Screenshot of the interactive screen, captured from a detached tmux session
 SCREENSHOT	?= docs/screenshot.png
 SCREENSHOT_ARGS	?=
@@ -70,7 +74,7 @@ TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 		   --format=gnu
 
 .PHONY: all install uninstall arch deb packages tarball brew release \
-	screenshot test check clean
+	screenshot test check demo clean
 
 all: packages
 
@@ -96,6 +100,10 @@ packages: arch deb
 # Needs pytest and the net-snmp tools
 test check:
 	$(PYTHON) -B -m pytest $(PYTEST_ARGS) tests
+
+# Needs the net-snmp tools
+demo:
+	$(PYTHON) -B tests/demo.py $(NETWORK) $(ARGS)
 
 # ---------------------------------------------------------------------------
 # Arch Linux (.pkg.tar.zst) via makepkg

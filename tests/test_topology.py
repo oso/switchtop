@@ -243,6 +243,19 @@ def test_loads(net, observe, options):
     assert topology.loads("core", "server") == [up]
 
 
+def test_link_speeds(net, observe):
+    a, b = net.switch("a", **NO_LLDP), net.switch("b", **NO_LLDP)
+    a.aggregate(1, 2)
+    b.aggregate(1, 2)
+    net.connect(a[1], b[1], speed_mbps=10000)
+    net.connect(a[2], b[2], speed_mbps=10000)
+    net.host("camera", b[3], speed_mbps=100)
+    topology = observe().topology
+    assert topology.loads("a", "b") == [Load("20G", "0 b/s", "0 b/s")]
+    assert topology.loads("b", "02:00:00:01:00:01") == [
+        Load("100M", "0 b/s", "0 b/s")]
+
+
 def test_moved_cable(net, observe):
     a, b, c = (net.switch(name) for name in "abc")
     net.connect(a[1], b[1])

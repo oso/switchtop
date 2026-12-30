@@ -1,16 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-import importlib.util
 import shutil
-import sys
 import time
-from importlib.machinery import SourceFileLoader
-from pathlib import Path
 
 import pytest
-from observer import Observer
+from observer import Observer, load_switchtop
 from simnet import Network
-
-SCRIPT = Path(__file__).resolve().parent.parent / "switchtop"
 
 
 class SimulatedTime:
@@ -31,14 +25,7 @@ def switchtop():
     if missing:
         pytest.exit(f"{', '.join(missing)} not found, install net-snmp",
                     returncode=1)
-    loader = SourceFileLoader("switchtop", str(SCRIPT))
-    spec = importlib.util.spec_from_loader("switchtop", loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["switchtop"] = module
-    sys.dont_write_bytecode, saved = True, sys.dont_write_bytecode
-    loader.exec_module(module)
-    sys.dont_write_bytecode = saved
-    return module
+    return load_switchtop()
 
 
 @pytest.fixture
@@ -54,10 +41,8 @@ def net(switchtop, monkeypatch):
 def snmp_port(net, tmp_path, monkeypatch):
     """Return a function making net-snmp use the UDP port of the agents."""
     def configure():
-        (tmp_path / "snmp.conf").write_text(
-            f"defaultPort {net.agent_port}\n", encoding="utf-8")
-        monkeypatch.setenv("SNMPCONFPATH", str(tmp_path))
-        monkeypatch.setenv("SNMP_PERSISTENT_DIR", str(tmp_path))
+        for name, value in net.configure_snmp(tmp_path).items():
+            monkeypatch.setenv(name, value)
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     return configure
 

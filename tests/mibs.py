@@ -6,7 +6,7 @@ in the mibs attribute of the switches: to simulate another MIB, write another
 function and add it there.
 """
 
-from snmpagent import Counter64, Gauge32, TimeTicks, parse_oid
+from snmpagent import Counter32, Counter64, Gauge32, TimeTicks, parse_oid
 
 SYSTEM = parse_oid("1.3.6.1.2.1.1")
 IF_ENTRY = parse_oid("1.3.6.1.2.1.2.2.1")
@@ -17,6 +17,11 @@ DOT1Q_TP_FDB_ENTRY = parse_oid("1.3.6.1.2.1.17.7.1.2.2.1")
 DOT3AD_AGG_PORT_ENTRY = parse_oid("1.2.840.10006.300.43.1.2.1.1")
 LLDP_LOCAL = parse_oid("1.0.8802.1.1.2.1.3")
 LLDP_REMOTE = parse_oid("1.0.8802.1.1.2.1.4")
+HR_PROCESSOR_LOAD = parse_oid("1.3.6.1.2.1.25.3.3.1.2")
+PETH_PSE_PORT_ENTRY = parse_oid("1.3.6.1.2.1.105.1.1.1")
+PETH_MAIN_PSE_ENTRY = parse_oid("1.3.6.1.2.1.105.1.3.1.1")
+CISCOSB_POE_PORT_ENTRY = parse_oid("1.3.6.1.4.1.9.6.1.101.108.1.1")
+SNMP_ENGINE_ID = parse_oid("1.3.6.1.6.3.10.2.1.1.0")
 NET_SNMP_OBJECT_ID = parse_oid("1.3.6.1.4.1.8072.3.2.10")
 
 VLAN = 1
@@ -27,6 +32,10 @@ STATUS_DOWN = 2
 FDB_STATUS_LEARNED = 3
 FDB_STATUS_SELF = 4
 CHASSIS_ID_MAC = 4
+POE_SEARCHING = 2
+POE_DELIVERING_POWER = 3
+POE_VOLTAGE_MV = 54000
+OCTETS_PER_PACKET = 800
 PORT_ID_SUBTYPES = {"mac": 3, "name": 5, "local": 7}
 ADDRESS_FAMILY_IPV4 = 1
 ADDRESS_IF_SUBTYPE_IFINDEX = 2
@@ -38,12 +47,22 @@ def system(switch):
         (*SYSTEM, 2, 0): NET_SNMP_OBJECT_ID,
         (*SYSTEM, 3, 0): lambda: TimeTicks(switch.network.clock() * 100),
         (*SYSTEM, 5, 0): switch.name,
+        (*HR_PROCESSOR_LOAD, 1): lambda: switch.cpu_percent,
     }
+
+
+def engine(switch):
+    """The SNMP engine ID, usually the last object of an agent."""
+    return {SNMP_ENGINE_ID: b"\x80\x00\x1f\x88\x03" + switch.mac}
 
 
 def interfaces(switch):
     def octets(port, direction):
         return lambda: Counter64(switch.network.octets(port)[direction])
+
+    def packets(port, direction, counter):
+        return lambda: counter(switch.network.octets(port)[direction]
+                               // OCTETS_PER_PACKET % 2**32)
 
     def add(index, name, descr, if_type, mac, up):
         objects.update({
@@ -61,11 +80,45 @@ def interfaces(switch):
         objects.update({
             (*IF_X_ENTRY, 6, i): octets(port, 0),
             (*IF_X_ENTRY, 10, i): octets(port, 1),
-            (*IF_X_ENTRY, 15, i): Gauge32(switch.speed_mbps if port.up
-                                          else 0),
-            (*IF_X_ENTRY, 18, i): port.alias})
+            (*IF_X_ENTRY, 15, i): Gauge32(port.speed_mbps if port.up else 0),
+            (*IF_X_ENTRY, 18, i): port.alias,
+            (*IF_ENTRY, 11, i): packets(port, 0, Counter32),
+            (*IF_ENTRY, 17, i): packets(port, 1, Counter32),
+            (*IF_X_ENTRY, 7, i): packets(port, 0, Counter64),
+            (*IF_X_ENTRY, 11, i): packets(port, 1, Counter64),
+            # Errors and discards, then multicast and broadcast packets
+            **{(*IF_ENTRY, column, i): Counter32(0)
+               for column in (13, 14, 19, 20)},
+            **{(*IF_X_ENTRY, column, i): Counter32(0)
+               for column in (2, 3, 4, 5)},
+            **{(*IF_X_ENTRY, column, i): Counter64(0)
+               for column in (8, 9, 12, 13)}})
     add(VLAN_IFINDEX, f"vlan{VLAN}", f"vlan{VLAN}", IF_TYPE_L2_VLAN,
         switch.mac, True)
+    return objects
+
+
+def poe(switch):
+    if not switch.poe_budget_w:
+        return {}
+    objects = {}
+    used_mw = 0
+    for port in switch.ports:
+        power_mw = int(port.peer.device.poe_w * 1000) if port.up else 0
+        used_mw += power_mw
+        key = (1, port.ifindex)
+        objects.update({
+            (*PETH_PSE_PORT_ENTRY, 6, *key): POE_DELIVERING_POWER if power_mw
+            else POE_SEARCHING,
+            (*PETH_PSE_PORT_ENTRY, 10, *key): 4 if power_mw > 7000 else 3,
+            (*CISCOSB_POE_PORT_ENTRY, 3, *key): POE_VOLTAGE_MV if power_mw
+            else 0,
+            (*CISCOSB_POE_PORT_ENTRY, 4, *key):
+            power_mw * 1000 // POE_VOLTAGE_MV,
+            (*CISCOSB_POE_PORT_ENTRY, 5, *key): power_mw})
+    objects.update({
+        (*PETH_MAIN_PSE_ENTRY, 2, 1): Gauge32(switch.poe_budget_w),
+        (*PETH_MAIN_PSE_ENTRY, 4, 1): Gauge32(used_mw // 1000)})
     return objects
 
 

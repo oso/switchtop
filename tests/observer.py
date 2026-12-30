@@ -1,7 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What switchtop shows of a simulated network."""
 
+import importlib.util
+import sys
 from dataclasses import dataclass
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "switchtop"
+
+
+def load_switchtop():
+    """Import the switchtop script, without leaving bytecode next to it."""
+    loader = SourceFileLoader("switchtop", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("switchtop", loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["switchtop"] = module
+    sys.dont_write_bytecode, saved = True, sys.dont_write_bytecode
+    loader.exec_module(module)
+    sys.dont_write_bytecode = saved
+    return module
 
 
 @dataclass(frozen=True)
@@ -122,7 +140,12 @@ class Observer:
 
     @property
     def screen(self):
-        return ["" if row is None
-                else self.switchtop.port_line(row, self.view).rstrip()
-                for row in self.switchtop.screen_rows(self.monitors,
-                                                      self.view)]
+        return [self._line(row) for row in
+                self.switchtop.screen_rows(self.monitors, self.view)]
+
+    def _line(self, row):
+        if row is None:
+            return ""
+        if isinstance(row, self.switchtop.SwitchRow):
+            return row.text
+        return self.switchtop.port_line(row, self.view).rstrip()

@@ -12,6 +12,7 @@ served by one SNMP agent per switch, each on its own loopback address.
 """
 
 import errno
+import os
 import threading
 from contextlib import contextmanager
 
@@ -39,6 +40,8 @@ class Clock:
 
 class Port:
     if_type = IF_TYPE_ETHERNET
+    # Speed of the link, set when it is connected
+    speed_mbps = 0
 
     def __init__(self, device, number, name="", descr=""):
         self.device = device
@@ -87,6 +90,10 @@ class Lag(Port):
     def up(self):
         return any(port.up for port in self.members)
 
+    @property
+    def speed_mbps(self):
+        return sum(port.speed_mbps for port in self.members if port.up)
+
 
 class Device:
     """Anything connected to the network.
@@ -100,6 +107,8 @@ class Device:
     # A silent device never sends the frames its MAC address is learned from
     silent = False
     first_ifindex = 1
+    # Power it draws from the port it is connected to
+    poe_w = 0
 
     def __init__(self, network, name, mac, **options):
         self.network = network
@@ -130,7 +139,9 @@ class Switch(Device):
     port_count = 10
     port_name = "gi{}"
     port_descr = "GigabitEthernet{}"
-    speed_mbps = 1000
+    cpu_percent = 5
+    # 0 without PoE
+    poe_budget_w = 0
     # Whether an SNMP agent runs on it, for switchtop to monitor it
     monitored = True
     # Whether it forwards LLDP frames instead of keeping them, as many
@@ -149,8 +160,9 @@ class Switch(Device):
     # Whether its LLDP management addresses are indexed with their length
     lldp_address_length = True
     # Functions returning the objects of its agent, see mibs.py
-    mibs = (mibs.system, mibs.interfaces, mibs.lags, mibs.bridge,
-            mibs.forwarding, mibs.arp, mibs.lldp)
+    mibs = (mibs.system, mibs.interfaces, mibs.poe, mibs.lags,
+            mibs.bridge, mibs.forwarding, mibs.arp, mibs.lldp,
+            mibs.engine)
 
     def __init__(self, *args, **options):
         super().__init__(*args, **options)
@@ -340,12 +352,13 @@ class Network:
     def octets(self, port):
         """Return the octets received and sent by a port or a LAG."""
         rx, tx = 0, 0
-        elapsed = self.clock() - self.settled_at
-        for member in getattr(port, "members", [port]):
-            rx += member.rx_octets + int(
-                self.state.rx_bps.get(member, 0) * elapsed / 8)
-            tx += member.tx_octets + int(
-                self.state.tx_bps.get(member, 0) * elapsed / 8)
+        with self.lock:
+            elapsed = self.clock() - self.settled_at
+            for member in getattr(port, "members", [port]):
+                rx += member.rx_octets + int(
+                    self.state.rx_bps.get(member, 0) * elapsed / 8)
+                tx += member.tx_octets + int(
+                    self.state.tx_bps.get(member, 0) * elapsed / 8)
         return rx, tx
 
     def switch(self, name, kind=Switch, **options):
@@ -358,21 +371,22 @@ class Network:
             self._start_agent(switch)
         return switch
 
-    def host(self, name, port, kind=Host, **options):
+    def host(self, name, port, kind=Host, speed_mbps=1000, **options):
         number = len(self.devices) - len(self.switches) + 1
         options.setdefault("ip", f"10.0.0.{number}")
         host = kind(self, name, bytes([2, 0, 0, 1, 0, number]), **options)
         with self.change():
             self.devices.append(host)
-        self.connect(port, host.ports[0])
+        self.connect(port, host.ports[0], speed_mbps)
         return host
 
-    def connect(self, a, b):
+    def connect(self, a, b, speed_mbps=1000):
         for port in (a, b):
             if port.peer:
                 raise ValueError(f"{port} is already connected")
         with self.change():
             a.peer, b.peer = b, a
+            a.speed_mbps = b.speed_mbps = speed_mbps
 
     def disconnect(self, port):
         with self.change():
@@ -385,8 +399,20 @@ class Network:
 
     def traffic(self, source, target, mbps):
         """Set the traffic sent by a device to another one."""
+        self.set_flows({(source, target): mbps * 1_000_000})
+
+    def set_flows(self, flows):
+        """Set the traffic, in b/s, of (source, target) pairs."""
         with self.change():
-            self.flows[source, target] = mbps * 1_000_000
+            self.flows.update(flows)
+
+    def configure_snmp(self, directory):
+        """Return the environment making net-snmp use the agents' port."""
+        with open(os.path.join(directory, "snmp.conf"), "w",
+                  encoding="utf-8") as f:
+            f.write(f"defaultPort {self.agent_port}\n")
+        return {"SNMPCONFPATH": str(directory),
+                "SNMP_PERSISTENT_DIR": str(directory)}
 
     def _start_agent(self, switch):
         """Start an agent, all of them listening on the same UDP port."""

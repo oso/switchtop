@@ -24,6 +24,10 @@ GET_BULK = 0xa5
 VERSION_2C = 1
 
 
+class Counter32(int):
+    tag = COUNTER32
+
+
 class Counter64(int):
     tag = COUNTER64
 
