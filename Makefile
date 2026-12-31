@@ -60,9 +60,10 @@ ARGS		?=
 
 # Screenshot of the interactive screen, captured from a detached tmux session
 SCREENSHOT	?= docs/screenshot.png
-SCREENSHOT_ARGS	?=
+SCREENSHOT_CMD	?= $(PYTHON) -B tests/demo.py $(NETWORK)
+SCREENSHOT_ARGS	?= -V traffic
 SCREENSHOT_COLS	?= 118
-SCREENSHOT_ROWS	?= 15
+SCREENSHOT_ROWS	?= 36
 SCREENSHOT_WAIT	?= 10
 SCREENSHOT_FONT	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono')
 SCREENSHOT_BOLD	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono:bold')
@@ -226,15 +227,15 @@ release:
 		--generate-notes $(RELEASE_FILES)
 
 # ---------------------------------------------------------------------------
-# README screenshot (needs tmux, python-pillow and a monospace font).
-# Without SCREENSHOT_ARGS, switches are discovered automatically, e.g.:
-#   make screenshot SCREENSHOT_ARGS="-V poe 192.168.1.2"
+# README screenshot of the demo (needs tmux, python-pillow, a monospace font
+# and the net-snmp tools). To capture real switches instead, e.g.:
+#   make screenshot SCREENSHOT_CMD=./switchtop SCREENSHOT_ARGS="192.168.1.2"
 # ---------------------------------------------------------------------------
 screenshot: $(NAME) tools/ansi2png.py
 	mkdir -p $(BUILDDIR) $(dir $(SCREENSHOT))
 	$(TMUX_SHOT) kill-server 2>/dev/null || true
 	$(TMUX_SHOT) new-session -d -x $(SCREENSHOT_COLS) -y $(SCREENSHOT_ROWS) \
-		-e TERM=xterm-256color './$(NAME) $(SCREENSHOT_ARGS)'
+		-e TERM=xterm-256color '$(SCREENSHOT_CMD) $(SCREENSHOT_ARGS)'
 	sleep $(SCREENSHOT_WAIT)
 	$(TMUX_SHOT) capture-pane -e -p > $(BUILDDIR)/screenshot.ansi; \
 		status=$$?; $(TMUX_SHOT) kill-server; exit $$status
