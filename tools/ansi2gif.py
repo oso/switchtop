@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Olivier Sobrie <olivier@sobrie.be>
-"""Render a terminal capture with ANSI colors (tmux capture-pane -e) to PNG."""
+"""Render terminal captures with ANSI colors (tmux capture-pane -e) to a GIF."""
 
 import argparse
 import re
@@ -98,12 +98,35 @@ def render(lines, cols, title, font_path, bold_path, size):
     return image.resize((width // SCALE, height // SCALE), Image.LANCZOS)
 
 
+def save_gif(images, output, frame_ms):
+    width, height = images[0].size
+    strip = Image.new("RGB", (width, height * len(images)))
+    for i, image in enumerate(images):
+        strip.paste(image, (0, i * height))
+    palette = strip.quantize(256, dither=Image.Dither.NONE)
+    frames = [image.quantize(palette=palette, dither=Image.Dither.NONE)
+              for image in images]
+    frames[0].save(output, save_all=True, append_images=frames[1:],
+                   duration=frame_ms, loop=0, optimize=True)
+
+
+def read_lines(path, rows):
+    with open(path) as f:
+        lines = f.read().split("\n")[:rows]
+    return lines + [""] * (rows - len(lines))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", help="ANSI capture file")
-    parser.add_argument("output", help="PNG file to write")
+    parser.add_argument("inputs", nargs="+", metavar="input",
+                        help="ANSI capture file, one per frame")
+    parser.add_argument("output", help="GIF file to write")
     parser.add_argument("--cols", type=int, default=120,
                         help="terminal width in columns")
+    parser.add_argument("--rows", type=int, default=36,
+                        help="terminal height in rows")
+    parser.add_argument("--frame-ms", type=int, default=2000,
+                        help="duration of a frame in milliseconds")
     parser.add_argument("--title", default="", help="window title")
     parser.add_argument("--font", required=True,
                         help="monospace font file")
@@ -111,11 +134,10 @@ def main():
     parser.add_argument("--size", type=int, default=15, help="font size")
     args = parser.parse_args()
 
-    with open(args.input) as f:
-        lines = f.read().rstrip("\n").split("\n")
-    image = render(lines, args.cols, args.title, args.font,
-                   args.bold_font or args.font, args.size)
-    image.save(args.output, optimize=True)
+    images = [render(read_lines(path, args.rows), args.cols, args.title,
+                     args.font, args.bold_font or args.font, args.size)
+              for path in args.inputs]
+    save_gif(images, args.output, args.frame_ms)
 
 
 if __name__ == "__main__":

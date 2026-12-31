@@ -58,16 +58,18 @@ PYTEST_ARGS	?= -v
 NETWORK		?= office
 ARGS		?=
 
-# Screenshot of the interactive screen, captured from a detached tmux session
-SCREENSHOT	?= docs/screenshot.png
-SCREENSHOT_CMD	?= $(PYTHON) -B tests/demo.py $(NETWORK)
-SCREENSHOT_ARGS	?= -V traffic
-SCREENSHOT_COLS	?= 118
-SCREENSHOT_ROWS	?= 36
-SCREENSHOT_WAIT	?= 10
-SCREENSHOT_FONT	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono')
-SCREENSHOT_BOLD	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono:bold')
-TMUX_SHOT	:= tmux -L $(NAME)-screenshot -f /dev/null
+# Screencast of the interactive screen, captured from a detached tmux session
+SCREENCAST	?= docs/screencast.gif
+SCREENCAST_CMD	?= $(PYTHON) -B tests/demo.py $(NETWORK)
+SCREENCAST_ARGS	?= -V traffic
+SCREENCAST_COLS	?= 118
+SCREENCAST_ROWS	?= 36
+SCREENCAST_WAIT	?= 5
+SCREENCAST_VIEWS ?= 5
+SCREENCAST_FONT	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono')
+SCREENCAST_BOLD	 = $(shell fc-match -f '%{file}' 'DejaVu Sans Mono:bold')
+SCREENCAST_DIR	:= $(BUILDDIR)/screencast
+TMUX_CAST	:= tmux -L $(NAME)-screencast -f /dev/null
 
 TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 		   --mtime=@$(shell stat -c %Y $(NAME) 2>/dev/null \
@@ -75,7 +77,7 @@ TAR_OPTS	:= --owner=0 --group=0 --numeric-owner --sort=name \
 		   --format=gnu
 
 .PHONY: all install uninstall arch deb packages tarball brew release \
-	screenshot test check demo clean
+	screencast test check demo clean
 
 all: packages
 
@@ -227,21 +229,33 @@ release:
 		--generate-notes $(RELEASE_FILES)
 
 # ---------------------------------------------------------------------------
-# README screenshot of the demo (needs tmux, python-pillow, a monospace font
-# and the net-snmp tools). To capture real switches instead, e.g.:
-#   make screenshot SCREENSHOT_CMD=./switchtop SCREENSHOT_ARGS="192.168.1.2"
+# README screencast of the demo, showing SCREENCAST_VIEWS views in turn (needs
+# tmux, python-pillow, a monospace font and the net-snmp tools). The rates of
+# a view are only known after two polls, hence the wait before its frames.
+# To capture real switches instead, e.g.:
+#   make screencast SCREENCAST_CMD=./switchtop SCREENCAST_ARGS="-i 1 192.168.1.2"
 # ---------------------------------------------------------------------------
-screenshot: $(NAME) tools/ansi2png.py
-	mkdir -p $(BUILDDIR) $(dir $(SCREENSHOT))
-	$(TMUX_SHOT) kill-server 2>/dev/null || true
-	$(TMUX_SHOT) new-session -d -x $(SCREENSHOT_COLS) -y $(SCREENSHOT_ROWS) \
-		-e TERM=xterm-256color '$(SCREENSHOT_CMD) $(SCREENSHOT_ARGS)'
-	sleep $(SCREENSHOT_WAIT)
-	$(TMUX_SHOT) capture-pane -e -p > $(BUILDDIR)/screenshot.ansi; \
-		status=$$?; $(TMUX_SHOT) kill-server; exit $$status
-	python3 tools/ansi2png.py --cols $(SCREENSHOT_COLS) --title $(NAME) \
-		--font '$(SCREENSHOT_FONT)' --bold-font '$(SCREENSHOT_BOLD)' \
-		$(BUILDDIR)/screenshot.ansi $(SCREENSHOT)
+screencast: $(NAME) tools/ansi2gif.py
+	rm -rf $(SCREENCAST_DIR)
+	mkdir -p $(SCREENCAST_DIR) $(dir $(SCREENCAST))
+	$(TMUX_CAST) kill-server 2>/dev/null || true
+	$(TMUX_CAST) new-session -d -x $(SCREENCAST_COLS) -y $(SCREENCAST_ROWS) \
+		-e TERM=xterm-256color '$(SCREENCAST_CMD) $(SCREENCAST_ARGS)'
+	sleep $(SCREENCAST_WAIT)
+	trap '$(TMUX_CAST) kill-server' EXIT; \
+	for view in $$(seq $(SCREENCAST_VIEWS)); do \
+		sleep 2; \
+		for frame in 1 2 3 4; do \
+			sleep 1; \
+			$(TMUX_CAST) capture-pane -e -p \
+				> $(SCREENCAST_DIR)/$$view-$$frame.ansi || exit 1; \
+		done; \
+		$(TMUX_CAST) send-keys v; \
+	done
+	$(PYTHON) tools/ansi2gif.py --cols $(SCREENCAST_COLS) \
+		--rows $(SCREENCAST_ROWS) --frame-ms 1000 --title $(NAME) \
+		--font '$(SCREENCAST_FONT)' --bold-font '$(SCREENCAST_BOLD)' \
+		$(SCREENCAST_DIR)/*.ansi $(SCREENCAST)
 
 clean:
 	rm -rf $(BUILDDIR) $(DISTDIR)

@@ -2,7 +2,7 @@
 
 A `top`-like per-port bandwidth monitor for SNMP-enabled switches.
 
-![switchtop traffic view](docs/screenshot.png)
+![switchtop showing its views in turn](docs/screencast.gif)
 
 `switchtop` polls one or more switches over SNMP and shows, for every port,
 its link state, speed and live RX/TX rates. It also has views for packet

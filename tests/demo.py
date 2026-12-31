@@ -15,7 +15,7 @@ import time
 from observer import HostNames, load_switchtop
 from simnet import JetStreamSwitch, Network, RouterOsSwitch, UnmanagedSwitch
 
-TRAFFIC_CHANGE_SECONDS = 2
+REFRESH_SECONDS = 1
 # Range of the load of the whole network, and of each flow on top of it
 NETWORK_LOAD = (0.8, 1)
 FLOW_LOAD = (0.8, 1.1)
@@ -136,7 +136,7 @@ def campus(net):
 
 def vary_traffic(net, stopped):
     nominal = dict(net.flows)
-    while not stopped.wait(TRAFFIC_CHANGE_SECONDS):
+    while not stopped.wait(REFRESH_SECONDS):
         load = random.uniform(*NETWORK_LOAD)
         net.set_flows({pair: bps * load * random.uniform(*FLOW_LOAD)
                        for pair, bps in nominal.items()})
@@ -156,7 +156,8 @@ def run(build, options):
         # Do not send discovery probes on the real network
         switchtop.ubiquiti_ports = lambda host: ()
         sys.argv = ["switchtop", *(s.ip for s in net.monitored),
-                    "--view", "topology", *options]
+                    "--view", "topology",
+                    "--interval", str(REFRESH_SECONDS), *options]
         threading.Thread(target=vary_traffic, args=(net, stopped),
                          daemon=True).start()
         try:
