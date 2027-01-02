@@ -21,6 +21,9 @@ PAD = 18
 BAR = 34
 SCALE = 2
 LINE_HEIGHT = 1.35
+BRAILLE = range(0x2800, 0x2900)
+# Column and row of the dot of each bit of a braille character
+BRAILLE_DOTS = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
 
 
 def default_style():
@@ -63,6 +66,17 @@ def draw_title_bar(draw, width, title, font):
               fill=TITLE_FG, anchor="lm")
 
 
+def draw_braille(draw, char, x, y, cell_w, cell_h, fill):
+    """Draw the dots, as many monospace fonts do not have them."""
+    radius = cell_w / 6
+    for bit, (col, row) in enumerate(BRAILLE_DOTS):
+        if (ord(char) - BRAILLE.start) >> bit & 1:
+            dot_x = x + (col + 0.5) * cell_w / 2
+            dot_y = y + (row + 0.5) * cell_h / 4
+            draw.ellipse([dot_x - radius, dot_y - radius,
+                          dot_x + radius, dot_y + radius], fill=fill)
+
+
 def draw_line(draw, line, y, cell_w, cell_h, fonts):
     style = default_style()
     col = 0
@@ -76,7 +90,9 @@ def draw_line(draw, line, y, cell_w, cell_h, fonts):
             fg, bg = colors(style)
             if bg:
                 draw.rectangle([x, y, x + cell_w + 1, y + cell_h], fill=bg)
-            if char != " ":
+            if ord(char) in BRAILLE:
+                draw_braille(draw, char, x, y, cell_w, cell_h, fg)
+            elif char != " ":
                 draw.text((x, y + cell_h / 2), char, anchor="lm", fill=fg,
                           font=fonts[style["bold"]])
             col += 1
