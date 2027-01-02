@@ -9,6 +9,9 @@ const TRUNK_WIDTH = 20;
 const MARGIN = 10;
 const RETRY_SECONDS = 3;
 const PLOT_HEIGHT = 100;
+const IMAGE_WIDTH = 900;
+const IMAGE_HEIGHT = 360;
+const IMAGE_SCALE = 2;
 const DIRECTIONS = [["rx", "RX"], ["tx", "TX"]];
 
 const $ = (id) => document.getElementById(id);
@@ -189,11 +192,15 @@ function formatRate(bps, bytes) {
 function graphCard(host, port) {
 	const key = `graph ${host} ${port.index}`;
 	const button = element("button", {
-		type: "button", title: "Enlarge or reduce",
+		type: "button", class: "toggle", title: "Enlarge or reduce",
 		"aria-expanded": enlarged.has(key),
 	}, port.name);
 	const description = element("span", { class: "description" });
 	const speed = element("span", { class: "speed" });
+	const save = element("button", {
+		type: "button", class: "save", title: "Save the graph as an image",
+		"aria-label": `Save the graph of ${port.name}`,
+	}, "Save");
 	const rates = DIRECTIONS.map(() => element("span"));
 	const areas = DIRECTIONS.map(([name]) =>
 		shape("path", { class: `area ${name}` }));
@@ -210,7 +217,7 @@ function graphCard(host, port) {
 		class: `graph ${enlarged.has(key) ? "enlarged" : ""}`,
 		"data-graph": key,
 	},
-	element("h3", {}, button, description, speed),
+	element("h3", {}, button, description, speed, save),
 	element("div", { class: "rates" }, ...DIRECTIONS.map(([name, label], i) =>
 		element("span", {}, element("i", { class: name }),
 			`${label} `, rates[i]))),
@@ -244,11 +251,12 @@ function plotPath(values, peak, closed) {
 	}).join("");
 }
 
-function updateGraph(graph, port, data) {
+function updateGraph(graph, item, port, data) {
 	const { bytes } = data.settings;
 	const count = port.rx.length;
 	const peak = Math.max(0, ...port.rx, ...port.tx);
 	const peakRate = formatRate(peak, bytes);
+	[graph.switchName] = item.summary.split(" - ");
 	graph.port = port;
 	graph.data = data;
 	graph.description.textContent = port.description;
@@ -296,12 +304,107 @@ function renderGraphs(data) {
 		heading.className = item.error ? "error" : "";
 		for (const port of item.ports)
 			updateGraph(graphs.get(`graph ${item.host} ${port.index}`),
-				port, data);
+				item, port, data);
 	});
 	if (hovered)
 		hoverGraph(hovered);
 	else
 		hideTooltip();
+}
+
+/* Draw a graph on its own, with the colors of the page as attributes: the
+   style sheet does not apply to an image */
+function graphImage({ switchName, port, data }) {
+	const style = getComputedStyle(document.documentElement);
+	const color = (name) => style.getPropertyValue(`--${name}`).trim();
+	const { bytes } = data.settings;
+	const count = port.rx.length;
+	const peak = Math.max(0, ...port.rx, ...port.tx);
+	const left = 100;
+	const top = 90;
+	const width = IMAGE_WIDTH - left - 30;
+	const height = IMAGE_HEIGHT - top - 50;
+	const text = (x, y, content, attributes = {}) =>
+		shape("text", { x, y, fill: color("muted"), ...attributes }, content);
+	const line = (attributes) => shape("path", {
+		fill: "none", "vector-effect": "non-scaling-stroke", ...attributes,
+	});
+	const title = [port.name, port.description, port.speed]
+		.filter(Boolean).join("  ");
+	const image = shape("svg", {
+		xmlns: SVG, width: IMAGE_WIDTH * IMAGE_SCALE,
+		height: IMAGE_HEIGHT * IMAGE_SCALE,
+		viewBox: `0 0 ${IMAGE_WIDTH} ${IMAGE_HEIGHT}`,
+		"font-family": "system-ui, sans-serif", "font-size": 13,
+	},
+	shape("rect", { width: "100%", height: "100%", fill: color("surface") }),
+	text(20, 30, shorten(title, 90),
+		{ fill: color("text"), "font-size": 16, "font-weight": 600 }),
+	text(20, 50, shorten(switchName, 110)));
+	DIRECTIONS.forEach(([name, label], i) => {
+		const x = left + i * 300;
+		const highest = formatRate(Math.max(0, ...port[name]), bytes);
+		image.append(
+			line({ d: `M${x} 70h16`, stroke: color(name), "stroke-width": 3 }),
+			text(x + 22, 74, `${label} ${port.now[i]}, max ${highest}`));
+	});
+	for (const level of peak ? [0, 0.5, 1] : [0]) {
+		const y = top + (1 - level) * height;
+		image.append(
+			line({ d: `M${left} ${y}h${width}`, stroke: color("border") }),
+			text(left - 8, y + 4, formatRate(level * peak, bytes),
+				{ "text-anchor": "end" }));
+	}
+	const plot = shape("svg", {
+		x: left, y: top, width, height, overflow: "visible",
+		viewBox: `0 0 ${count} ${PLOT_HEIGHT}`, preserveAspectRatio: "none",
+	});
+	for (const [name] of DIRECTIONS)
+		plot.append(shape("path", {
+			d: plotPath(port[name], peak, true), fill: color(name),
+			opacity: 0.12,
+		}));
+	for (const [name] of DIRECTIONS)
+		plot.append(line({
+			d: plotPath(port[name], peak, false), stroke: color(name),
+			"stroke-width": 2, "stroke-linejoin": "round",
+		}));
+	const date = (seconds) => new Date(seconds * 1000).toLocaleString();
+	image.append(plot,
+		text(left, IMAGE_HEIGHT - 25, date(data.end - count * data.step)),
+		text(left + width, IMAGE_HEIGHT - 25, date(data.end),
+			{ "text-anchor": "end" }));
+	return image;
+}
+
+function imageName({ switchName, port, data }) {
+	const date = new Date(data.end * 1000);
+	const digits = (...values) => values.map((value) =>
+		String(value).padStart(2, "0")).join("");
+	const day = digits(date.getFullYear(), date.getMonth() + 1,
+		date.getDate());
+	const time = digits(date.getHours(), date.getMinutes(),
+		date.getSeconds());
+	const name = `switchtop ${switchName} ${port.name} ${day} ${time}`
+		.replace(/[^\p{L}\p{N}._]+/gu, "-");
+	return `${name}.png`;
+}
+
+async function saveGraph(graph) {
+	const name = imageName(graph);
+	const source = new XMLSerializer().serializeToString(graphImage(graph));
+	const image = new Image();
+	image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+	await image.decode();
+	const canvas = element("canvas", {
+		width: IMAGE_WIDTH * IMAGE_SCALE, height: IMAGE_HEIGHT * IMAGE_SCALE,
+	});
+	canvas.getContext("2d").drawImage(image, 0, 0);
+	const blob = await new Promise((resolve) =>
+		canvas.toBlob(resolve, "image/png"));
+	const url = URL.createObjectURL(blob);
+	element("a", { href: url, download: name }).click();
+	setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function hoverGraph({ key, position, x, y }) {
@@ -539,10 +642,14 @@ $("content").addEventListener("pointermove", (event) => {
 $("content").addEventListener("pointerleave", hideTooltip);
 
 $("content").addEventListener("click", ({ target }) => {
-	const key = target.closest(".graph button, .plot")
-		?.closest("[data-graph]").dataset.graph;
-	if (!key)
+	const control = target.closest(".graph button, .plot");
+	if (!control)
 		return;
+	const key = control.closest("[data-graph]").dataset.graph;
+	if (control.matches(".save")) {
+		saveGraph(graphs.get(key)).catch(console.error);
+		return;
+	}
 	const { card, button } = graphs.get(key);
 	const isEnlarged = card.classList.toggle("enlarged");
 	button.setAttribute("aria-expanded", isEnlarged);

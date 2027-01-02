@@ -263,6 +263,17 @@ section h2.error {
 	cursor: pointer;
 }
 
+.graph .save {
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.graph .save:hover {
+	color: var(--text);
+	text-decoration: underline;
+}
+
 .graph .description {
 	flex: 1;
 	overflow: hidden;

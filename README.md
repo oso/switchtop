@@ -281,7 +281,7 @@ an access point, ...) are shown as a single node.
 With `-w`, switchtop serves web pages on <http://127.0.0.1:8080/> showing
 the same views as the interactive screen, the topology being drawn as a
 graph. In the graph view, hover a graph to read its values and click it to
-enlarge it.
+enlarge it; `Save` downloads it as a PNG image.
 
 The pages cannot change anything, but they have no password nor encryption.
 They are only served to the local machine by default: use
