@@ -5,7 +5,8 @@ A `top`-like per-port bandwidth monitor for SNMP-enabled switches.
 ![switchtop showing its views in turn](docs/screencast.gif)
 
 `switchtop` polls one or more switches over SNMP and shows, for every port,
-its link state, speed and live RX/TX rates. It also has views for packet
+its link state, speed and live RX/TX rates. It also has views for graphs of
+the traffic over time, for packet
 counter rates (unicast, multicast, broadcast, errors, discards), for
 the total packets, bytes, errors and discards (since switchtop started,
 since they were zeroed or since the switch reset its counters), and for
@@ -126,7 +127,7 @@ Options:
 | `-a`, `--all`          | show all interfaces, not only physical ports and LAGs  |
 | `-d`, `--hide-down`    | hide the ports that are down (default; `--no-hide-down` shows them) |
 | `-B`, `--bytes`        | show rates in bytes/s instead of bits/s                |
-| `-V`, `--view`         | initial view: `traffic`, `packets`, `totals`, `poe` or `topology` |
+| `-V`, `--view`         | initial view: `traffic`, `graph`, `packets`, `totals`, `poe` or `topology` |
 | `-N`, `--no-dns`       | do not resolve IP addresses to host names              |
 | `-b`, `--batch`        | print to stdout instead of an interactive screen       |
 | `-n`, `--count`        | number of iterations in batch mode (default: 1)        |
@@ -225,10 +226,11 @@ user and removed on exit, so that they never show in the process list.
 
 | Key                   | Action                                        |
 |-----------------------|-----------------------------------------------|
-| `v`                   | cycle views: traffic, packets, totals, PoE, topology |
+| `v`                   | cycle views: traffic, graph, packets, totals, PoE, topology |
 | `s`                   | cycle sort order: port, RX, TX, total         |
 | `d`                   | show/hide ports that are down                 |
 | `b`                   | toggle bits/s and bytes/s                     |
+| `w`                   | in the graph view: cycle the time window: 1 minute, 5 minutes, 15 minutes, 1 hour |
 | `c`                   | in the packets view: show rates or counts     |
 | `t`                   | with totals or counts: since switchtop started or zeroed, or since the switch reset its counters |
 | `h`                   | in the topology view: show/hide the hosts     |
@@ -237,6 +239,17 @@ user and removed on exit, so that they never show in the process list.
 | Up / Down             | scroll one line                               |
 | Page Up / Page Down   | scroll one page                               |
 | `q`                   | quit                                          |
+
+### Graphs
+
+The graph view shows the RX and TX rates of each port over the last minute, 5
+minutes, 15 minutes or hour, the latest on the right. The two graphs of a port have the same scale,
+from 0 to the highest rate shown, so ports cannot be compared by the height
+of their graphs: `max` is the highest point of each. A point is the average
+rate over the time it covers, so short peaks get lower in the longer windows.
+
+The traffic is recorded whatever the view, from the start of switchtop, and is
+lost when it exits.
 
 ### Topology
 
@@ -267,7 +280,8 @@ an access point, ...) are shown as a single node.
 
 With `-w`, switchtop serves web pages on <http://127.0.0.1:8080/> showing
 the same views as the interactive screen, the topology being drawn as a
-graph.
+graph. In the graph view, hover a graph to read its values and click it to
+enlarge it.
 
 The pages cannot change anything, but they have no password nor encryption.
 They are only served to the local machine by default: use

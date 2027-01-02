@@ -13,6 +13,7 @@
 <h1>switchtop</h1>
 <nav id="views" aria-label="Views">
 <button type="button" data-view="traffic">Traffic</button>
+<button type="button" data-view="graph">Graph</button>
 <button type="button" data-view="packets">Packets</button>
 <button type="button" data-view="totals">Totals</button>
 <button type="button" data-view="poe">PoE</button>
@@ -20,15 +21,22 @@
 </nav>
 </header>
 <form id="controls">
-<label data-for="traffic packets totals poe">Sort
+<label data-for="traffic graph packets totals poe">Sort
 <select name="sort">
 <option value="port">port</option>
 <option value="rx">RX rate</option>
 <option value="tx">TX rate</option>
 <option value="total">total rate</option>
 </select></label>
-<label data-for="traffic packets totals poe"><input type="checkbox" name="hide_down"> Hide ports that are down</label>
-<label data-for="traffic packets totals poe topology"><input type="checkbox" name="bytes"> Bytes/s</label>
+<label data-for="traffic graph packets totals poe"><input type="checkbox" name="hide_down"> Hide ports that are down</label>
+<label data-for="traffic graph packets totals poe topology"><input type="checkbox" name="bytes"> Bytes/s</label>
+<label data-for="graph">Window
+<select name="window">
+<option value="1m">1 minute</option>
+<option value="5m">5 minutes</option>
+<option value="15m">15 minutes</option>
+<option value="1h">1 hour</option>
+</select></label>
 <label data-for="packets"><input type="checkbox" name="counts"> Counts instead of rates</label>
 <label data-for="totals counts"><input type="checkbox" name="since_start"> Since switchtop started</label>
 <label data-for="topology"><input type="checkbox" name="hosts"> Hosts</label>

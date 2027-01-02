@@ -9,6 +9,7 @@ import curses
 import fcntl
 import ipaddress
 import json
+import math
 import os
 import queue
 import re
@@ -22,9 +23,11 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from array import array
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import combinations
+from itertools import combinations, pairwise
 
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
@@ -167,6 +170,20 @@ TOTALS_COUNTERS = (*RX_HC_PACKETS, *TX_HC_PACKETS, "rx_octets", "tx_octets",
 PORT_WIDTH = 8
 
 SORT_MODES = ["port", "rx", "tx", "total"]
+
+# Time shown by the graphs, in seconds
+GRAPH_WINDOWS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
+HISTORY_SECONDS = max(GRAPH_WINDOWS.values())
+# Width of the RX and TX graphs of a port in batch mode
+GRAPH_WIDTH = 118
+GRAPH_PLOT_LINES = 5
+GRAPH_AXIS_WIDTH = 12
+GRAPH_GAP = 2
+WEB_GRAPH_POINTS = 200
+# Braille dots of the left and right columns of a cell, filled from the bottom
+BRAILLE_BLANK = 0x2800
+BRAILLE_LEFT = (0, 0x40, 0x44, 0x46, 0x47)
+BRAILLE_RIGHT = (0, 0x80, 0xa0, 0xb0, 0xb8)
 
 WEB_LISTEN = "127.0.0.1:8080"
 WEB_FILES = {"/": ("index.html", "text/html"),
@@ -433,6 +450,60 @@ class Neighbor:
         return f"{label} ({self.port})" if self.port else label
 
 
+class TrafficHistory:
+    """Octets received and sent by a port over the last HISTORY_SECONDS.
+
+    The octets are accumulated, so that the average rate between any two
+    times comes from the difference of their totals.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counters = None
+        self.times = array("d")
+        self.totals = (array("d"), array("d"))
+
+    def add(self, now, counters):
+        """Add a sample of the RX and TX octet counters."""
+        with self.lock:
+            for n, (total, value) in enumerate(zip(self.totals, counters)):
+                before = self.counters[n] if self.counters else value
+                # 64-bit counters only go backwards when they are reset
+                octets = value - before if value >= before else value
+                total.append((total[-1] if total else 0) + octets)
+            self.counters = counters
+            self.times.append(now)
+            expired = bisect_right(self.times, now - HISTORY_SECONDS) - 1
+            if expired > 0:
+                for series in (self.times, *self.totals):
+                    del series[:expired]
+
+    def rates(self, edges):
+        """Return the average RX and TX b/s between consecutive times.
+
+        They are None between times without any sample.
+        """
+        with self.lock:
+            if len(self.times) < 2:
+                return [(None, None)] * (len(edges) - 1)
+            first, last = self.times[0], self.times[-1]
+            marks = [self._at(min(max(edge, first), last)) for edge in edges]
+        shortest = (edges[1] - edges[0]) / 100
+        return [((rx - rx_before) * 8 / (after - before),
+                 (tx - tx_before) * 8 / (after - before))
+                if after - before > shortest else (None, None)
+                for (before, rx_before, tx_before), (after, rx, tx)
+                in pairwise(marks)]
+
+    def _at(self, moment):
+        """Return a time and the RX and TX totals interpolated at it."""
+        n = min(bisect_right(self.times, moment), len(self.times) - 1)
+        before, after = self.times[n - 1], self.times[n]
+        ratio = (moment - before) / (after - before)
+        return (moment, *(total[n - 1] + ratio * (total[n] - total[n - 1])
+                          for total in self.totals))
+
+
 @dataclass
 class Port:
     index: int
@@ -463,6 +534,7 @@ class Port:
     # Counter values when the totals were zeroed, None until sampled
     baseline: dict[str, int] | None = None
     rates: dict[str, float] = field(default_factory=dict)
+    history: TrafficHistory = field(default_factory=TrafficHistory)
     sampled_at: float = 0.0
 
     @property
@@ -1025,6 +1097,9 @@ class Monitor:
                 for name, value in counters.items() if name in port.counters}
             port.counters = counters
             port.sampled_at = now
+            if "rx_octets" in counters and "tx_octets" in counters:
+                port.history.add(now, (counters["rx_octets"],
+                                       counters["tx_octets"]))
         if not frozen:
             self.counters_sampled_at = now
 
@@ -1070,6 +1145,7 @@ class View:
     packet_counts: bool = False
     # Show the hosts in the topology, not only the switches
     show_hosts: bool = True
+    graph_window: str = "1m"
 
     @property
     def polls_topology(self):
@@ -1081,6 +1157,9 @@ class View:
 
     @property
     def columns(self):
+        if self.mode == "graph":
+            return [(f"TRAFFIC OVER THE LAST {self.graph_window}",
+                     GRAPH_WIDTH, "<")]
         return VIEWS[self.mode].columns
 
     @property
@@ -1209,6 +1288,109 @@ def poe_cells(port, view):
             "-" if port.poe_ma is None else f"{port.poe_ma} mA"]
 
 
+def graph_edges(window, count):
+    """Return the times between which the points of a graph are averaged.
+
+    They are multiples of the time between two points, for the averages not
+    to change as the graph scrolls.
+    """
+    step = GRAPH_WINDOWS[window] / count
+    last = math.ceil(time.monotonic() / step)
+    return [n * step for n in range(last - count, last + 1)]
+
+
+def braille_bars(heights):
+    """Draw bars of up to 4 dots, two per character."""
+    return "".join(
+        chr(BRAILLE_BLANK + BRAILLE_LEFT[left] + BRAILLE_RIGHT[right])
+        for left, right in zip(heights[::2], heights[1::2])
+    ).replace(chr(BRAILLE_BLANK), " ")
+
+
+class PortGraph:
+    """Graphs of the traffic of a port, drawn when they get on the screen.
+
+    A title is followed by the RX and TX graphs side by side, each with its
+    rates, a plot and a time axis, then by an empty line.
+    """
+    HEIGHT = GRAPH_PLOT_LINES + 4
+
+    def __init__(self, port, view):
+        self.port = port
+        self.view = view
+        self.width = None
+        self.drawn = []
+
+    def lines(self, width):
+        """Return the (text, level) parts of each line, for this width."""
+        if width != self.width:
+            self.width = width
+            self.drawn = self._draw(width)
+        return self.drawn
+
+    def _draw(self, width):
+        port, view = self.port, self.view
+        plot_width = max(1, (width - GRAPH_GAP) // 2 - GRAPH_AXIS_WIDTH)
+        rates = port.history.rates(graph_edges(view.graph_window,
+                                               2 * plot_width))
+        peak = max((max(pair) for pair in rates if None not in pair),
+                   default=0)
+        speed = format_speed(port.speed_mbps) if port.up else "down"
+        title = "  ".join(filter(None, [port.name, port.description, speed]))
+        received, sent = (
+            self._draw_direction(name, now, series, peak, plot_width)
+            for name, now, series in zip(("RX", "TX"),
+                                         (port.rx_bps, port.tx_bps),
+                                         zip(*rates)))
+        gap = (" " * GRAPH_GAP, "")
+        return [[(title, "strong")],
+                *([*left, gap, *right]
+                  for left, right in zip(received, sent)),
+                []]
+
+    def _draw_direction(self, name, now, series, peak, width):
+        def rate(bps):
+            return format_rate(bps, self.view.bytes_mode)
+
+        highest = max((bps for bps in series if bps is not None),
+                      default=None)
+        dots = 4 * GRAPH_PLOT_LINES
+        # A port without traffic has a line of dots, unlike one that was not
+        # monitored yet
+        heights = [0 if bps is None
+                   else max(1, math.ceil(bps / peak * dots)) if peak else 1
+                   for bps in series]
+        scale = {0: rate(peak), GRAPH_PLOT_LINES // 2: rate(peak / 2)}
+        label_width = GRAPH_AXIS_WIDTH - 2
+        rates = f"{name} {rate(now)}  max {rate(highest)}"
+        lines = [[(fit(rates, GRAPH_AXIS_WIDTH + width, "<"), name.lower())]]
+        for n in range(GRAPH_PLOT_LINES):
+            label = scale.get(n, "") if peak else ""
+            floor = 4 * (GRAPH_PLOT_LINES - 1 - n)
+            lines.append([
+                (f"{label:>{label_width}} {'┤' if label else '│'}", ""),
+                (braille_bars([min(4, max(0, height - floor))
+                               for height in heights]), name.lower())])
+        start, end = f"-{self.view.graph_window} ", " now"
+        axis = f"{start}{'─' * (width - len(start) - len(end))}{end}"
+        lines.append([(f"{rate(0):>{label_width}} └{fit(axis, width, '<')}",
+                       "")])
+        return lines
+
+
+@dataclass
+class GraphRow:
+    graph: PortGraph
+    line: int
+
+    def parts(self, width):
+        return self.graph.lines(width)[self.line]
+
+    @property
+    def text(self):
+        return "".join(text for text, _ in self.parts(GRAPH_WIDTH))
+
+
 TRAFFIC_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 28, "<"), ("ST", 4, "<"),
                    ("SPEED", 6, ">"), ("RX", 12, ">"), ("TX", 12, ">")]
 PACKET_COLUMNS = [("PORT", PORT_WIDTH, "<"), ("DESCRIPTION", 20, "<"), ("ST", 4, "<"),
@@ -1237,6 +1419,7 @@ class ViewSpec:
 
 VIEWS = {
     "traffic": ViewSpec(TRAFFIC_COLUMNS, traffic_cells),
+    "graph": ViewSpec([], lambda row, view: [row.text]),
     "packets": ViewSpec(PACKET_COLUMNS, packet_cells,
                         ("rx_ucast", "rx_mcast", "rx_bcast", "tx_ucast",
                          "tx_mcast", "tx_bcast", "rx_errors", "tx_errors",
@@ -1342,7 +1525,13 @@ def screen_rows(monitors, view):
             rows.append(None)
         rows.append(SwitchRow(switch_line(monitor, ports, view),
                               bool(monitor.error)))
-        if monitor.generation:
+        if not monitor.generation:
+            continue
+        if view.mode == "graph":
+            graphs = [PortGraph(port, view) for port in ports]
+            rows.extend(GraphRow(graph, line) for graph in graphs
+                        for line in range(PortGraph.HEIGHT))
+        else:
             rows.extend(ports)
     return rows
 
@@ -1381,6 +1570,7 @@ class Screen:
     PORTS_HELP = "s:sort  d:{} down  "
     TOPOLOGY_HELP = "h:{} hosts  "
     PACKETS_HELP = "c:rates/counts  "
+    GRAPH_HELP = "w:window  "
     TOTALS_HELP = "t:totals since  z:zero totals  "
     BODY_TOP = 2
     MIN_BAR_WIDTH = 5
@@ -1392,14 +1582,16 @@ class Screen:
         curses.curs_set(0)
         curses.use_default_colors()
         for pair, color in enumerate((curses.COLOR_GREEN, curses.COLOR_RED,
-                                      curses.COLOR_YELLOW), start=1):
+                                      curses.COLOR_YELLOW, curses.COLOR_CYAN,
+                                      curses.COLOR_MAGENTA), start=1):
             curses.init_pair(pair, color, -1)
-        self.green, self.red, self.yellow = (curses.color_pair(n)
-                                             for n in (1, 2, 3))
+        self.green, self.red, self.yellow, cyan, magenta = (
+            curses.color_pair(n) for n in range(1, 6))
         self.attrs = {"": 0, "strong": curses.A_BOLD,
                       "good": self.green, "bad": self.red,
                       "warning": self.yellow,
-                      "alert": self.red | curses.A_BOLD}
+                      "alert": self.red | curses.A_BOLD,
+                      "rx": cyan, "tx": magenta}
         self.rows = []
         self.drawn_generation = None
 
@@ -1420,6 +1612,11 @@ class Screen:
             self.put(y, 0, row.text, attr | curses.A_BOLD)
         elif isinstance(row, TopologyRow):
             self.draw_cells(y, row.cells, row.levels)
+        elif isinstance(row, GraphRow):
+            x = 0
+            for text, level in row.parts(self.stdscr.getmaxyx()[1] - 1):
+                self.put(y, x, text, self.attrs[level])
+                x += len(text)
         else:
             self.draw_port(y, row)
 
@@ -1494,6 +1691,8 @@ class Screen:
                 "show" if self.view.hide_down else "hide")
         if self.view.mode == "packets":
             view_help += self.PACKETS_HELP
+        if self.view.mode == "graph":
+            view_help += self.GRAPH_HELP
         if self.view.shows_totals:
             view_help += self.TOTALS_HELP
         self.put(self.stdscr.getmaxyx()[0] - 1, 0,
@@ -1519,6 +1718,7 @@ class Screen:
                                       not view.totals_since_zero),
             ord("z"): self.zero_totals,
             ord("c"): self.toggle_packet_counts,
+            ord("w"): self.next_graph_window,
             ord("+"): lambda: setattr(view, "interval", view.interval + 1),
             ord("-"): lambda: setattr(view, "interval",
                                       max(1, view.interval - 1)),
@@ -1534,6 +1734,8 @@ class Screen:
             actions.pop(ord("z"))
         if view.mode != "packets":
             actions.pop(ord("c"))
+        if view.mode != "graph":
+            actions.pop(ord("w"))
         if view.mode == "topology":
             actions.pop(ord("s"))
             actions.pop(ord("d"))
@@ -1552,6 +1754,11 @@ class Screen:
         self.view.packet_counts = not self.view.packet_counts
         for monitor in self.switches.monitors:
             monitor.wake()
+
+    def next_graph_window(self):
+        windows = list(GRAPH_WINDOWS)
+        self.view.graph_window = windows[
+            (windows.index(self.view.graph_window) + 1) % len(windows)]
 
     def next_view(self):
         views = list(VIEWS)
@@ -2476,6 +2683,8 @@ def web_view(query, defaults):
     return replace(defaults,
                    mode=choice("view", VIEWS, defaults.mode),
                    sort_mode=choice("sort", SORT_MODES, defaults.sort_mode),
+                   graph_window=choice("window", GRAPH_WINDOWS,
+                                       defaults.graph_window),
                    hide_down=flag("hide_down", defaults.hide_down),
                    bytes_mode=flag("bytes", defaults.bytes_mode),
                    packet_counts=flag("counts", defaults.packet_counts),
@@ -2487,8 +2696,19 @@ def web_settings(view):
     """Return the parameters of web_view giving this view."""
     return {"view": view.mode, "sort": view.sort_mode,
             "hide_down": view.hide_down, "bytes": view.bytes_mode,
-            "counts": view.packet_counts,
+            "counts": view.packet_counts, "window": view.graph_window,
             "since_start": view.totals_since_zero}
+
+
+def graph_json(port, view, edges):
+    rates = port.history.rates(edges)
+    return {"index": port.index, "name": port.name,
+            "description": port.description,
+            "speed": format_speed(port.speed_mbps) if port.up else "down",
+            "now": [format_rate(bps, view.bytes_mode)
+                    for bps in (port.rx_bps, port.tx_bps)],
+            **{name: [None if bps is None else round(bps) for bps in series]
+               for name, series in zip(("rx", "tx"), zip(*rates))}}
 
 
 def port_json(port, view):
@@ -2499,7 +2719,7 @@ def port_json(port, view):
                      for util in (port.rx_util, port.tx_util)]}
 
 
-def switch_json(monitor, view):
+def switch_json(monitor, view, describe_port):
     ports = view.visible_ports(monitor.ports)
     # Errors may tell the SNMP community, not to be shown to everyone
     credentials = monitor.snmp.credentials.describe()
@@ -2507,7 +2727,7 @@ def switch_json(monitor, view):
             "summary": switch_line(monitor, ports, view).replace(
                 credentials, "SNMP credentials"),
             "error": bool(monitor.error),
-            "ports": [port_json(port, view) for port in ports]
+            "ports": [describe_port(port, view) for port in ports]
             if monitor.generation else []}
 
 
@@ -2517,9 +2737,17 @@ def web_status(switches, view):
               "messages": [row.text for row in switches.status_rows()]}
     if view.mode == "topology":
         return {**status, **Topology(switches.monitors, view).build()}
+    if view.mode == "graph":
+        edges = graph_edges(view.graph_window, WEB_GRAPH_POINTS)
+        return {**status,
+                "end": time.time() - time.monotonic() + edges[-1],
+                "step": edges[1] - edges[0],
+                "switches": [switch_json(monitor, view, lambda port, view:
+                                         graph_json(port, view, edges))
+                             for monitor in switches.monitors]}
     return {**status,
             "columns": [[title, align] for title, _, align in view.columns],
-            "switches": [switch_json(monitor, view)
+            "switches": [switch_json(monitor, view, port_json)
                          for monitor in switches.monitors]}
 
 

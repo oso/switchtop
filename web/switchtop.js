@@ -8,6 +8,8 @@ const NODE_HEIGHT = 36;
 const TRUNK_WIDTH = 20;
 const MARGIN = 10;
 const RETRY_SECONDS = 3;
+const PLOT_HEIGHT = 100;
+const DIRECTIONS = [["rx", "RX"], ["tx", "TX"]];
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.hash.slice(1));
@@ -17,6 +19,10 @@ let timer = null;
 let lastGraph = null;
 let tooltips = new Map();
 let tooltipKey = null;
+let graphs = null;
+let graphLayout = null;
+let hovered = null;
+const enlarged = new Set();
 
 function element(name, attributes = {}, ...children) {
 	const node = document.createElement(name);
@@ -75,6 +81,8 @@ function render(data) {
 	if (topology) {
 		lastGraph = data;
 		renderTopology();
+	} else if (data.settings.view === "graph") {
+		renderGraphs(data);
 	} else {
 		hideTooltip();
 		$("content").replaceChildren(portTable(data));
@@ -162,6 +170,159 @@ function loadCell([load, level]) {
 	cell.append(element("span", { class: `meter ${level}` }, bar),
 		`${percent.toFixed(percent < 10 ? 1 : 0)}%`);
 	return cell;
+}
+
+function formatRate(bps, bytes) {
+	if (bps === null)
+		return "-";
+	let value = bytes ? bps / 8 : bps;
+	let prefix = "";
+	for (const next of ["K", "M", "G", "T"]) {
+		if (value < 1000)
+			break;
+		value /= 1000;
+		prefix = next;
+	}
+	return `${value.toFixed(prefix ? 1 : 0)} ${prefix}${bytes ? "B/s" : "b/s"}`;
+}
+
+function graphCard(host, port) {
+	const key = `graph ${host} ${port.index}`;
+	const button = element("button", {
+		type: "button", title: "Enlarge or reduce",
+		"aria-expanded": enlarged.has(key),
+	}, port.name);
+	const description = element("span", { class: "description" });
+	const speed = element("span", { class: "speed" });
+	const rates = DIRECTIONS.map(() => element("span"));
+	const areas = DIRECTIONS.map(([name]) =>
+		shape("path", { class: `area ${name}` }));
+	const lines = DIRECTIONS.map(([name]) =>
+		shape("path", { class: `line ${name}` }));
+	const cursor = shape("path", { class: "cursor" });
+	const plot = shape("svg", {
+		class: "plot", preserveAspectRatio: "none", role: "img",
+	}, shape("path", { class: "grid" }), ...areas, ...lines, cursor);
+	const peak = element("span", { class: "peak" });
+	const times = element("div", { class: "times" },
+		element("span"), element("span"));
+	const card = element("article", {
+		class: `graph ${enlarged.has(key) ? "enlarged" : ""}`,
+		"data-graph": key,
+	},
+	element("h3", {}, button, description, speed),
+	element("div", { class: "rates" }, ...DIRECTIONS.map(([name, label], i) =>
+		element("span", {}, element("i", { class: name }),
+			`${label} `, rates[i]))),
+	element("div", { class: "frame" }, plot, peak), times);
+	graphs.set(key, {
+		card, button, description, speed, rates, areas, lines, cursor, plot,
+		peak, times,
+	});
+	return card;
+}
+
+/* Draw a line through the points, or the area below it, leaving out the
+   times without data */
+function plotPath(values, peak, closed) {
+	const y = (bps) => PLOT_HEIGHT * (1 - (peak ? bps / peak : 0));
+	const runs = [];
+	values.forEach((bps, i) => {
+		if (bps === null)
+			return;
+		if (i === 0 || values[i - 1] === null)
+			runs.push([]);
+		runs.at(-1).push([i, y(bps).toFixed(2)]);
+	});
+	return runs.map((run) => {
+		const start = run[0][0];
+		const end = run.at(-1)[0] + 1;
+		const points = run.map(([i, top]) => `L${i + 0.5} ${top}`).join("");
+		const line = `${start} ${run[0][1]}${points}L${end} ${run.at(-1)[1]}`;
+		return closed
+			? `M${start} ${PLOT_HEIGHT}L${line}V${PLOT_HEIGHT}Z` : `M${line}`;
+	}).join("");
+}
+
+function updateGraph(graph, port, data) {
+	const { bytes } = data.settings;
+	const count = port.rx.length;
+	const peak = Math.max(0, ...port.rx, ...port.tx);
+	const peakRate = formatRate(peak, bytes);
+	graph.port = port;
+	graph.data = data;
+	graph.description.textContent = port.description;
+	graph.description.title = port.description;
+	graph.speed.textContent = port.speed;
+	graph.peak.textContent = peakRate;
+	graph.plot.setAttribute("viewBox", `0 0 ${count} ${PLOT_HEIGHT}`);
+	graph.plot.setAttribute("aria-label", `Traffic of ${port.name}: `
+		+ `RX ${port.now[0]}, TX ${port.now[1]}, highest ${peakRate}`);
+	graph.plot.firstChild.setAttribute("d",
+		[0, 0.5, 1].map((n) => `M0 ${n * PLOT_HEIGHT}H${count}`).join(""));
+	DIRECTIONS.forEach(([name], i) => {
+		graph.rates[i].textContent = port.now[i];
+		graph.areas[i].setAttribute("d", plotPath(port[name], peak, true));
+		graph.lines[i].setAttribute("d", plotPath(port[name], peak, false));
+	});
+	const [from, to] = graph.times.children;
+	from.textContent = formatTime(data.end - count * data.step);
+	to.textContent = formatTime(data.end);
+}
+
+function formatTime(seconds) {
+	return new Date(seconds * 1000).toLocaleTimeString();
+}
+
+/* The elements are only replaced when the ports change, to keep the focus
+   and not to lose a click during an update */
+function renderGraphs(data) {
+	const layout = JSON.stringify(data.switches.map((item) =>
+		[item.host, item.ports.map((port) => port.index)]));
+	if (layout !== graphLayout || !$("content").querySelector(".graphs")) {
+		const focused = document.activeElement?.closest("[data-graph]")
+			?.dataset.graph;
+		graphLayout = layout;
+		graphs = new Map();
+		$("content").replaceChildren(...data.switches.map((item) =>
+			element("section", {}, element("h2"),
+				element("div", { class: "graphs" }, ...item.ports.map(
+					(port) => graphCard(item.host, port))))));
+		graphs.get(focused)?.button.focus({ preventScroll: true });
+	}
+	data.switches.forEach((item, i) => {
+		const heading = $("content").children[i].firstChild;
+		heading.textContent = item.summary;
+		heading.className = item.error ? "error" : "";
+		for (const port of item.ports)
+			updateGraph(graphs.get(`graph ${item.host} ${port.index}`),
+				port, data);
+	});
+	if (hovered)
+		hoverGraph(hovered);
+	else
+		hideTooltip();
+}
+
+function hoverGraph({ key, position, x, y }) {
+	const graph = graphs.get(key);
+	if (key !== hovered?.key)
+		hideTooltip();
+	if (!graph)
+		return;
+	const { port, data } = graph;
+	const { bytes } = data.settings;
+	const count = port.rx.length;
+	const point = Math.max(0, Math.min(count - 1,
+		Math.floor(position * count)));
+	graph.cursor.setAttribute("d", `M${point + 0.5} 0V${PLOT_HEIGHT}`);
+	tooltips.set(key, [
+		formatTime(data.end - (count - point - 0.5) * data.step),
+		`RX ${formatRate(port.rx[point], bytes)}`,
+		`TX ${formatRate(port.tx[point], bytes)}`]);
+	tooltipKey = null;
+	showTooltip(key, x, y);
+	hovered = { key, position, x, y };
 }
 
 /* Lay the graph out as trees growing rightwards, one leaf per row */
@@ -335,6 +496,8 @@ function showTooltip(key, x, y) {
 }
 
 function hideTooltip() {
+	graphs?.get(hovered?.key)?.cursor.removeAttribute("d");
+	hovered = null;
 	tooltipKey = null;
 	$("tooltip").hidden = true;
 }
@@ -356,6 +519,16 @@ $("controls").addEventListener("change", ({ target }) => {
 $("controls").addEventListener("submit", (event) => event.preventDefault());
 
 $("content").addEventListener("pointermove", (event) => {
+	const plot = event.target.closest(".plot");
+	if (plot) {
+		const { left, width } = plot.getBoundingClientRect();
+		hoverGraph({
+			key: plot.closest("[data-graph]").dataset.graph,
+			position: (event.clientX - left) / width,
+			x: event.clientX, y: event.clientY,
+		});
+		return;
+	}
 	const key = event.target.closest("[data-key]")?.dataset.key;
 	if (key)
 		showTooltip(key, event.clientX, event.clientY);
@@ -364,6 +537,21 @@ $("content").addEventListener("pointermove", (event) => {
 });
 
 $("content").addEventListener("pointerleave", hideTooltip);
+
+$("content").addEventListener("click", ({ target }) => {
+	const key = target.closest(".graph button, .plot")
+		?.closest("[data-graph]").dataset.graph;
+	if (!key)
+		return;
+	const { card, button } = graphs.get(key);
+	const isEnlarged = card.classList.toggle("enlarged");
+	button.setAttribute("aria-expanded", isEnlarged);
+	if (isEnlarged)
+		enlarged.add(key);
+	else
+		enlarged.delete(key);
+	hideTooltip();
+});
 
 $("content").addEventListener("focusin", ({ target }) => {
 	const key = target.dataset.key;

@@ -11,6 +11,8 @@
 	--warning: #fbb315;
 	--alert: #dc3c3d;
 	--alert-text: #b82627;
+	--rx: #257de0;
+	--tx: #eb6834;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -23,6 +25,8 @@
 		--accent: #338ced;
 		--good-text: #3cc552;
 		--alert-text: #f47a7b;
+		--rx: #338ced;
+		--tx: #d95926;
 	}
 }
 
@@ -210,6 +214,153 @@ svg .port-label, svg .rate-label, svg .node-detail {
 
 svg .rate-label {
 	font-variant-numeric: tabular-nums;
+}
+
+section h2 {
+	margin: 16px 0 8px;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+section h2.error {
+	color: var(--alert-text);
+}
+
+.graphs {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+	gap: 12px;
+	padding: 2px;
+}
+
+.graph {
+	min-width: 0;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+
+.graph.enlarged {
+	grid-column: 1 / -1;
+}
+
+.graph h3 {
+	display: flex;
+	gap: 8px;
+	margin: 0;
+	font-size: 13px;
+	font-weight: 400;
+	white-space: nowrap;
+}
+
+.graph button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.graph .description {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.graph .speed, .graph .rates, .graph .times, .graph .peak {
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.graph .rates, .graph .times {
+	display: flex;
+	justify-content: space-between;
+}
+
+.graph .rates {
+	justify-content: flex-start;
+	gap: 16px;
+	margin: 2px 0 6px;
+}
+
+.graph .rates i {
+	display: inline-block;
+	width: 12px;
+	height: 3px;
+	margin-right: 6px;
+	border-radius: 2px;
+	vertical-align: middle;
+}
+
+.rates .rx {
+	background: var(--rx);
+}
+
+.rates .tx {
+	background: var(--tx);
+}
+
+.graph .peak {
+	display: block;
+}
+
+.graph .frame {
+	display: flex;
+	flex-direction: column-reverse;
+}
+
+.plot {
+	display: block;
+	width: 100%;
+	height: 80px;
+	overflow: visible;
+	cursor: pointer;
+}
+
+.enlarged .plot {
+	height: 300px;
+}
+
+.plot path {
+	fill: none;
+	stroke-width: 1;
+	vector-effect: non-scaling-stroke;
+}
+
+.plot .grid {
+	stroke: var(--border);
+}
+
+.plot .cursor {
+	stroke: var(--muted);
+}
+
+.plot .area {
+	opacity: 0.12;
+}
+
+.plot .line {
+	stroke-width: 2;
+	stroke-linejoin: round;
+}
+
+.plot .area.rx {
+	fill: var(--rx);
+}
+
+.plot .area.tx {
+	fill: var(--tx);
+}
+
+.plot .line.rx {
+	stroke: var(--rx);
+}
+
+.plot .line.tx {
+	stroke: var(--tx);
 }
 
 .trunk {
